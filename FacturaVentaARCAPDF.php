@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/FacturacionExportacionARCA.php';
+
 if (!function_exists('get_magic_quotes_runtime')) {
     // FPDF 1.8 still checks this function, removed in PHP 8.
     function get_magic_quotes_runtime(): bool
@@ -10,8 +12,8 @@ if (!function_exists('get_magic_quotes_runtime')) {
 
 final class FacturaVentaARCAPDF extends FPDF
 {
-    private const RESUMEN_TOP = 158.0;
-    private const RESUMEN_BOTTOM = 214.0;
+    private const RESUMEN_TOP = 173.0;
+    private const RESUMEN_BOTTOM = 229.0;
     private const ITEMS_MIN_FONT_SIZE = 4.2;
     private const CONTENT_LEFT = 8.0;
     private const CONTENT_WIDTH = 194.0;
@@ -33,6 +35,7 @@ final class FacturaVentaARCAPDF extends FPDF
     private bool $copiasMultiples;
     private string $pie;
     private ?string $qrFile;
+    private array $paisesExportacion;
     private string $copia = '';
     private int $copyPageStart = 0;
 
@@ -56,6 +59,7 @@ final class FacturaVentaARCAPDF extends FPDF
         $this->copiasMultiples = $data['copias_multiples'];
         $this->pie = $data['pie'];
         $this->qrFile = $data['qr_file'];
+        $this->paisesExportacion = $data['paises_exportacion'] ?? [];
         $this->SetMargins(8, 8, 8);
         $this->SetAutoPageBreak(false);
         $this->AliasNbPages();
@@ -78,6 +82,9 @@ final class FacturaVentaARCAPDF extends FPDF
                 $y = $this->dibujarPeriodo($y);
             }
             $y = $this->dibujarDatosCliente($y);
+            if (!empty($this->detalle['exportacion'])) {
+                $y = $this->dibujarDatosExportacion($y);
+            }
             if ($esFce) {
                 $y = $this->dibujarDatosFce($y);
             }
@@ -143,7 +150,7 @@ final class FacturaVentaARCAPDF extends FPDF
             -$cx,
             -$cy
         ));
-        $this->SetTextColor(125, 125, 125);
+        $this->SetTextColor(225, 225, 225);
         $labels = $this->vistaPrevia
             ? [['VISTA PREVIA', 58.0, -6.0], ['SIN VALIDEZ FISCAL', 34.0, 15.0]]
             : [['HOMOLOGACIÓN', 64.0, -6.0], ['SIN VALIDEZ FISCAL', 34.0, 15.0]];
@@ -257,6 +264,12 @@ final class FacturaVentaARCAPDF extends FPDF
         // --- LADO DERECHO: FACTURA Y DATOS FISCALES ---
         $rightX = 118.0;
         $this->SetFont('Arial', 'B', 17);
+        if ($this->letra === 'E') {
+            $anchoTitulo = $this->GetStringWidth($this->texto($this->titulo));
+            if ($anchoTitulo > 78) {
+                $this->SetFont('Arial', 'B', 17 * 78 / $anchoTitulo);
+            }
+        }
         $this->SetXY($rightX, $copiaLineY + 2.5);
         $this->Cell(80, 7, $this->texto($this->titulo), 0, 0, 'L');
 
@@ -308,7 +321,15 @@ final class FacturaVentaARCAPDF extends FPDF
     {
         $this->SetDrawColor(0, 0, 0);
         $document = ($this->receptor['cuit'] ?? '') ?: ($this->receptor['numero_documento'] ?? '');
+        $etiquetaDocumento = 'CUIT:  ';
+        if ($this->letra === 'E' && !empty($this->receptor['id_impositivo'])) {
+            $document = (string)$this->receptor['id_impositivo'];
+            $etiquetaDocumento = 'ID tributario:  ';
+        }
         $condicionReceptor = $this->normalizarCondicionIva((string)($this->receptor['condicion_iva'] ?? ''));
+        if ($this->letra === 'E') {
+            $condicionReceptor = 'Cliente del exterior';
+        }
         $razonSocialReceptor = (string)($this->receptor['razon_social'] ?? '');
         $domicilioReceptor = (string)($this->receptor['domicilio'] ?? '');
         $condicionVenta = (string)($this->detalle['condicion_venta'] ?? '');
@@ -336,7 +357,7 @@ final class FacturaVentaARCAPDF extends FPDF
         // Fila 1: CUIT | Apellido y Nombre / Razón Social
         $this->SetXY(self::CONTENT_LEFT + 2, $y + 2.5);
         $this->SetFont('Arial', 'B', 8);
-        $this->Write(4, $this->texto('CUIT:  '));
+        $this->Write(4, $this->texto($etiquetaDocumento));
         $this->SetFont('Arial', '', 8);
         $this->Write(4, $this->texto($document ?: '-'));
 
@@ -450,6 +471,39 @@ final class FacturaVentaARCAPDF extends FPDF
         return $nextY + 2;
     }
 
+    private function dibujarDatosExportacion(float $y): float
+    {
+        $datos = $this->detalle['exportacion'];
+        $tipos = FacturacionExportacionARCA::tiposExportacion();
+        $lineas = [
+            'Exportación: ' . ($tipos[$datos['tipo']] ?? '') . '    País de destino: ' . $this->paisExportacion($datos['pais']),
+        ];
+        if ($datos['incoterm'] !== '') {
+            $lineas[] = 'Incoterm: ' . $datos['incoterm'] . ' ' . $datos['incoterm_detalle'];
+        }
+        if ($datos['fecha_pago'] !== '') {
+            $lineas[] = 'Fecha de pago: ' . $this->fecha($datos['fecha_pago']);
+        }
+        foreach ($datos['permisos'] as $permiso) {
+            $lineas[] = 'Permiso de embarque: ' . $permiso['numero'] . '    Destino: ' . $this->paisExportacion($permiso['pais']);
+        }
+        $this->SetXY(self::CONTENT_LEFT, $y);
+        $this->SetFont('Arial', '', 8);
+        $this->MultiCell(self::CONTENT_WIDTH, 4, $this->texto(implode("\n", $lineas)), 1, 'L');
+        return $this->GetY() + 2;
+    }
+
+    private function paisExportacion($codigo): string
+    {
+        $codigo = (string)$codigo;
+        foreach ($this->paisesExportacion as $pais) {
+            if ((string)($pais['codigo'] ?? '') === $codigo && !empty($pais['descripcion'])) {
+                return $codigo . ' - ' . $pais['descripcion'];
+            }
+        }
+        return $codigo;
+    }
+
     private function dibujarReferencia(float $y, string $reference): float
     {
         $this->SetFont('Arial', '', 7.5);
@@ -500,6 +554,9 @@ final class FacturaVentaARCAPDF extends FPDF
                 $discountFactor = 1 - $discount / 100;
                 $unitPrice = $discountFactor > 0 ? $base / ($quantity * $discountFactor) : 0;
             }
+            if ($this->letra === 'E') {
+                $discountAmount = max(0, $unitPrice * $quantity - $base);
+            }
             $project = trim((string)($item['proyecto'] ?? $this->detalle['proyecto'] ?? ''));
             if ($project !== '') {
                 $project = str_replace('_', '-', $project);
@@ -520,7 +577,7 @@ final class FacturaVentaARCAPDF extends FPDF
                 $ncm,
                 $description,
                 number_format($quantity, 2, ',', ''),
-                'unidades',
+                (string)($item['unidad_medida_exportacion'] ?? $this->detalle['exportacion']['unidad'] ?? 'unidades'),
                 $this->dineroPlano($unitPrice),
                 number_format($discount, 2, ',', ''),
             ];
@@ -788,14 +845,14 @@ final class FacturaVentaARCAPDF extends FPDF
                     . ', IVA $ ' . $this->dinero((float)$this->comprobante['importe_iva'] * (float)$this->comprobante['cotizacion'])
                     . ' y el Total $ ' . $this->dinero($totalPesos) . '."';
             }
-            $taxY = $this->dolares ? 226 : 216;
+            $taxY = $this->dolares ? 241 : 231;
             $this->SetXY(self::CONTENT_LEFT, $taxY);
             $this->Cell(self::CONTENT_WIDTH, 9, $this->texto($taxText), 1, 0, 'C');
         }
         // Observaciones: solo se dibuja si existen notas comerciales
         $notes = trim((string)($this->detalle['observaciones'] ?? ''));
         if ($notes !== '') {
-            $notesY = $this->dolares ? 236 : 226;
+            $notesY = $this->dolares ? 251 : 241;
             $noteText = '"' . $notes . '"';
             $noteFontSize = $this->ajustarFuenteEnLineas($this->texto($noteText), self::CONTENT_WIDTH - 4, 7.5, 3);
             $this->SetFont('Arial', 'I', $noteFontSize);
@@ -805,7 +862,7 @@ final class FacturaVentaARCAPDF extends FPDF
 
         if ($this->localOnly) {
             $this->SetFont('Arial', 'B', 7);
-            $this->SetXY(self::CONTENT_LEFT, 260);
+            $this->SetXY(self::CONTENT_LEFT, 275);
             $this->Cell(self::CONTENT_WIDTH, 5, $this->texto('Documento interno. Sin autorización ARCA ni validez fiscal.'), 0, 0, 'C');
         } else {
             $this->dibujarPieAutorizacion();
@@ -817,28 +874,28 @@ final class FacturaVentaARCAPDF extends FPDF
         $this->SetDrawColor(0, 0, 0);
 
         if ($this->qrFile !== null && is_file($this->qrFile) && filesize($this->qrFile) > 0) {
-            $this->Image($this->qrFile, 8, 248, 26, 26, 'PNG');
+            $this->Image($this->qrFile, 8, 263, 26, 26, 'PNG');
         }
 
         $this->SetTextColor(0, 0, 0);
         $this->SetFont('Arial', 'B', 16);
-        $this->SetXY(38, 249);
+        $this->SetXY(38, 264);
         $this->Cell(48, 7, $this->texto('ARCA'), 0, 0, 'L');
         $this->SetFont('Arial', 'B', 5.5);
-        $this->SetXY(38, 256);
+        $this->SetXY(38, 271);
         $this->MultiCell(48, 2.6, $this->texto('AGENCIA DE RECAUDACIÓN Y CONTROL ADUANERO'), 0, 'L');
         $this->SetFont('Arial', 'BI', 7.5);
-        $this->SetXY(38, 264);
+        $this->SetXY(38, 279);
         $this->Cell(55, 4, $this->texto($this->homologacion ? 'Comprobante de Homologación' : 'Comprobante Autorizado'), 0, 0, 'L');
         $this->SetFont('Arial', 'I', 5.5);
-        $this->SetXY(38, 269);
+        $this->SetXY(38, 284);
         $this->Cell(58, 2.8, $this->texto('Esta Agencia no se responsabiliza por los'), 0, 2, 'L');
         $this->Cell(58, 2.8, $this->texto('datos ingresados en el detalle de la operación'), 0, 0, 'L');
 
         // Paginación por copia (Pág 1/1 para cada ejemplar)
         $copyPage = $this->copyPageNo();
         $this->SetFont('Arial', 'B', 8.5);
-        $this->SetXY(85, 245);
+        $this->SetXY(85, 260);
         $this->Cell(40, 5, $this->texto('Pág. ' . $copyPage . '/' . $copyPage), 0, 0, 'C');
 
         $rightMargin = self::CONTENT_LEFT + self::CONTENT_WIDTH; // 202
@@ -850,7 +907,7 @@ final class FacturaVentaARCAPDF extends FPDF
         $this->SetFont('Arial', 'B', 9);
         $wLblCae = $this->GetStringWidth('CAE Nº: ');
         $totalCaeW = $wLblCae + $wValCae;
-        $this->SetXY($rightMargin - $totalCaeW, 250);
+        $this->SetXY($rightMargin - $totalCaeW, 265);
         $this->Cell($wLblCae, 4.5, $this->texto('CAE Nº: '), 0, 0, 'L');
         $this->SetFont('Arial', '', 9);
         $this->Cell($wValCae, 4.5, $this->texto($caeVal), 0, 0, 'L');
@@ -861,19 +918,19 @@ final class FacturaVentaARCAPDF extends FPDF
         $this->SetFont('Arial', 'B', 8.5);
         $wLblVto = $this->GetStringWidth('Fecha de Vto. de CAE: ');
         $totalVtoW = $wLblVto + $wValVto;
-        $this->SetXY($rightMargin - $totalVtoW, 255.5);
+        $this->SetXY($rightMargin - $totalVtoW, 270.5);
         $this->Cell($wLblVto, 4.5, $this->texto('Fecha de Vto. de CAE: '), 0, 0, 'L');
         $this->SetFont('Arial', '', 8.5);
         $this->Cell($wValVto, 4.5, $this->texto($vtoVal), 0, 0, 'L');
 
         // Declaración jurada
         $declaration = trim((string)($this->detalle['declaracion_jurada'] ?? ''));
-        if ($declaration === '' && $this->dolares) {
+        if ($declaration === '' && $this->dolares && $this->letra !== 'E') {
             $declaration = 'EL ADQUIRENTE ASUME EL COMPROMISO, EN CARÁCTER DE DECLARACION JURADA, DE NO EXPORTAR EL BIEN DURANTE EL PLAZO DE TRES 3 AÑOS CONTADOS A PARTIR DE SU ADQUISICION';
         }
         if ($declaration !== '') {
             $this->SetFont('Arial', 'B', 5.8);
-            $this->SetXY(97, 262);
+            $this->SetXY(97, 277);
             $this->MultiCell(105, 2.7, $this->texto($declaration), 0, 'R');
         }
     }

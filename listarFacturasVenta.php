@@ -341,12 +341,12 @@ Database::disconnect(); ?>
                   <h5>
                     Detalles de Factura&nbsp;&nbsp;
                     <?php if (!empty(tienePermiso(339))): ?>
-                      <a href="#" id="link_modificar_detalle_fv" title="Modificar">
+                      <!-- <a href="#" id="link_modificar_detalle_fv" title="Modificar">
                         <img src="img/icon_modificar.png" width="24" height="25" border="0" alt="Modificar">
                       </a>&nbsp;
                       <a href="#" id="link_eliminar_detalle_fv" title="Eliminar">
                         <img src="img/icon_baja.png" width="24" height="25" border="0" alt="Eliminar">
-                      </a>&nbsp;
+                      </a>&nbsp; -->
                     <?php endif; ?>
                   </h5>
                 </div>

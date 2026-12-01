@@ -1,4 +1,5 @@
 <?php
+	require("config.php");
 	// Devuelve nombres de proyectos existentes (no anulados) para el filtro
 	// de búsqueda del listado de proyectos.
 	//

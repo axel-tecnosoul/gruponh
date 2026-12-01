@@ -45,6 +45,14 @@ if (!empty($_POST)) {
     if ($monedaFactura === false) {
       throw new RuntimeException('Seleccione una moneda válida para la factura.');
     }
+    $qMonedaCertificado = $pdo->prepare('SELECT cm.id_moneda FROM certificados_avances_cabecera ca INNER JOIN certificados_maestros cm ON cm.id = ca.id_certificado_maestro WHERE ca.id = ?');
+    $validarMonedaCertificado = function ($idCertificado) use ($qMonedaCertificado) {
+      $qMonedaCertificado->execute([$idCertificado]);
+      $monedaCertificado = $qMonedaCertificado->fetchColumn();
+      if ($monedaCertificado === false || $monedaCertificado === null || (int)$monedaCertificado !== (int)$_POST['id_moneda']) {
+        throw new RuntimeException('El certificado ' . (int)$idCertificado . ' no tiene la misma moneda que la factura o no existe.');
+      }
+    };
     if (!esMonedaDolar($monedaFactura)) {
       $_POST['cotizacion'] = 1;
     } else {
@@ -85,10 +93,18 @@ if (!empty($_POST)) {
 
     // Tipo de comprobante: codigo del padrón ARCA (con mapeo dual para
     // históricos que guardaban el id de la vieja tabla tipos_comprobante).
-    $idTipoComprobante = (int)($_POST['id_tipo_comprobante'] ?? 0);
+    $tipoRecibido = $_POST['id_tipo_comprobante'] ?? null;
+    if (!is_string($tipoRecibido) && !is_int($tipoRecibido)) {
+      throw new RuntimeException('Seleccione un tipo de factura válido.');
+    }
+    $idTipoComprobante = filter_var($tipoRecibido, FILTER_VALIDATE_INT);
+    if ($idTipoComprobante === false || $idTipoComprobante < 1) {
+      throw new RuntimeException('Seleccione un tipo de factura válido.');
+    }
     // Invariante: se guarda el codigo ARCA directo (FK a arca_tipos_comprobante.codigo).
     // Si algo postea el formato intermedio 1000+codigo, se normaliza.
-    if ($idTipoComprobante >= 1001) { $idTipoComprobante -= 1000; }
+    $idTipoComprobante = codigoArcaDesdeTipo($idTipoComprobante);
+    FacturacionARCA::validarTipoFacturaVenta($idTipoComprobante);
     $qTipo = $pdo->prepare("SELECT codigo, descripcion FROM arca_tipos_comprobante WHERE codigo = ?");
     $qTipo->execute([codigoArcaDesdeTipo($idTipoComprobante)]);
     $tipoRow = $qTipo->fetch(PDO::FETCH_ASSOC);
@@ -96,6 +112,15 @@ if (!empty($_POST)) {
       throw new RuntimeException('Seleccione un tipo de comprobante válido.');
     }
     $codigoTipoArca = (int)$tipoRow['codigo'];
+    $esExportacion = $codigoTipoArca === 19;
+    $datosExportacion = null;
+    if ($esExportacion) {
+      $exportacionRecibida = $_POST['exportacion'] ?? [];
+      if (!is_array($exportacionRecibida)) {
+        throw new RuntimeException('Los datos de exportación no son válidos.');
+      }
+      $datosExportacion = FacturacionExportacionARCA::validarDatos($exportacionRecibida, false);
+    }
     $esFacturaCreditoElectronica = in_array($codigoTipoArca, [201, 206, 211], true);
     $idLetraComprobante = derivarIdLetraComprobante($pdo, $idTipoComprobante);
 
@@ -286,6 +311,11 @@ if (!empty($_POST)) {
       $qCondicionFactura->execute([$idFactura, $conditionId]);
     }
 
+    if ($esExportacion) {
+      $qExportacion = $pdo->prepare('UPDATE facturas_venta SET datos_exportacion = ? WHERE id = ?');
+      $qExportacion->execute([json_encode($datosExportacion, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $idFactura]);
+    }
+
     // Detalles
     $gravado = 0;
     $noGravado = 0;
@@ -299,10 +329,14 @@ if (!empty($_POST)) {
       throw new RuntimeException('Seleccione un cliente válido para la factura.');
     }
     $receptorExento = (int)$condicionReceptor === 5;
-    $esFacturaC = strtoupper(letraComprobanteDesdeTipo((string)$tipoRow['descripcion'])) === 'C';
+    $esFacturaSinIva = in_array(letraComprobanteDesdeTipo((string)$tipoRow['descripcion'], $codigoTipoArca), ['C', 'E'], true);
     $detalles = !empty($_POST['detalles_json']) ? json_decode($_POST['detalles_json'], true) : [];
 
     if (is_array($detalles)) {
+      $qUnidadExportacion = null;
+      if ($esExportacion) {
+        $qUnidadExportacion = $pdo->prepare('UPDATE facturas_venta_detalle SET unidad_medida_exportacion = ? WHERE id = ?');
+      }
       $qDet = $pdo->prepare("INSERT INTO facturas_venta_detalle
                                      (id_factura_venta, id_concepto_contable, descripcion, ncm, cantidad, precio, subtotal, porcentaje_descuento)
                                      VALUES (?,?,?,?,?,?,?,?)");
@@ -326,6 +360,13 @@ if (!empty($_POST)) {
                                 WHERE cc.id = ?");
 
       foreach ($detalles as $det) {
+        if (!is_array($det)) {
+          throw new RuntimeException('Uno de los ítems de la factura no es válido.');
+        }
+        $unidadExportacion = null;
+        if ($esExportacion) {
+          $unidadExportacion = FacturacionExportacionARCA::validarUnidadItem($det['unidad_medida_exportacion'] ?? null, false);
+        }
         $ncmDetalle = isset($det['ncm']) && trim((string)$det['ncm']) !== '' ? trim((string)$det['ncm']) : null;
         $porcDescuento = isset($det['porcentaje_descuento']) ? (float)$det['porcentaje_descuento'] : 0;
         if ($porcDescuento < 0 || $porcDescuento > 100) {
@@ -349,6 +390,7 @@ if (!empty($_POST)) {
           $validos = [];
           foreach ($impIds as $idImp) {
             if ($idImp <= 0) { continue; }
+            $validarMonedaCertificado($idImp);
             $qMonto->execute([$idImp]);
             $m = $qMonto->fetch(PDO::FETCH_ASSOC);
             if (!$m) { continue; }
@@ -383,9 +425,12 @@ if (!empty($_POST)) {
           $idDetalle = $pdo->lastInsertId();
         }
 
+        if ($qUnidadExportacion !== null) {
+          $qUnidadExportacion->execute([$unidadExportacion, $idDetalle]);
+        }
         $qTasa->execute([intval($det['id_concepto'])]);
         $tasaIva = (float)$qTasa->fetchColumn();
-        if ($receptorExento || $esFacturaC) {
+        if ($receptorExento || $esFacturaSinIva) {
           $tasaIva = 0;
         }
         if ($tasaIva > 0) {
@@ -414,6 +459,9 @@ if (!empty($_POST)) {
     $retenciones = !empty($_POST['retenciones_json']) ? json_decode($_POST['retenciones_json'], true) : [];
 
     if (is_array($retenciones)) {
+      if ($esExportacion && $retenciones) {
+        throw new RuntimeException('Las percepciones locales no corresponden a la factura de exportación. Quite esos conceptos.');
+      }
       $qRegimenData = $pdo->prepare("SELECT regimen, codigo, articulo, signo_vta FROM regimenes_facturacion WHERE id = ?");
       $qRet = $pdo->prepare("INSERT INTO facturas_venta_retenciones
                                      (id_factura_venta, regimen_text, codigo, articulo, monto, porcentaje, base_imponible) VALUES (?,?,?,?,?,?,?)");
@@ -464,6 +512,7 @@ if (!empty($_POST)) {
       foreach ($_POST['certificados'] as $idCert) {
         $idCert = intval($idCert);
         if ($idCert > 0) {
+          $validarMonedaCertificado($idCert);
           $qc = $pdo->prepare("UPDATE certificados_avances_detalle SET id_comprobante = ? WHERE id_certificado_avance = ?");
           $qc->execute([$idFactura, $idCert]);
         }
@@ -558,6 +607,11 @@ if ($editMode && $editId) {
   }
 
   if ($facturaData) {
+    $datosExportacionAnteriores = json_decode((string)($facturaData['datos_exportacion'] ?? '{}'), true);
+    $unidadExportacionAnterior = null;
+    if (is_array($datosExportacionAnteriores)) {
+      $unidadExportacionAnterior = $datosExportacionAnteriores['unidad'] ?? null;
+    }
     $qCondicionesVenta = $pdo->prepare('SELECT id_forma_pago FROM facturas_venta_condiciones_pago WHERE id_factura_venta = ? ORDER BY id_forma_pago');
     $qCondicionesVenta->execute([$editId]);
     $condicionesGuardadas = array_map('intval', $qCondicionesVenta->fetchAll(PDO::FETCH_COLUMN));
@@ -660,6 +714,7 @@ if ($editMode && $editId) {
         'concepto_text' => $row['concepto_text'],
         'descripcion' => $row['descripcion'] ?? '',
         'ncm' => $row['ncm'] ?? '',
+        'unidad_medida_exportacion' => $row['unidad_medida_exportacion'] ?? $unidadExportacionAnterior,
         'cantidad' => (float)$row['cantidad'],
         'precio' => (float)$row['precio'],
         'subtotal' => (float)$row['subtotal'],
@@ -760,6 +815,23 @@ if ($editMode && $editId) {
     }
     Database::disconnect();
   }
+}
+
+if (!$editMode && $_SERVER['REQUEST_METHOD'] !== 'POST' && $certIds) {
+  $pdoCondiciones = Database::connect();
+  $marcadoresCertificados = implode(',', array_fill(0, count($certIds), '?'));
+  $qCondicionesCertificados = $pdoCondiciones->prepare(
+    "SELECT DISTINCT fp.id
+     FROM certificados_avances_cabecera ca
+     INNER JOIN certificados_maestros cm ON cm.id = ca.id_certificado_maestro
+     INNER JOIN occ ON occ.id = cm.id_occ
+     INNER JOIN formas_pago fp ON fp.id = occ.id_forma_pago
+     WHERE ca.id IN ($marcadoresCertificados)
+     ORDER BY fp.id"
+  );
+  $qCondicionesCertificados->execute(array_values($certIds));
+  $condicionesVentaSeleccionadas = array_map('intval', $qCondicionesCertificados->fetchAll(PDO::FETCH_COLUMN));
+  Database::disconnect();
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {

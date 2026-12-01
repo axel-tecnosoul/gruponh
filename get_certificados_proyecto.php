@@ -1,10 +1,5 @@
 <?php
-session_start();
-if (empty($_SESSION['user'])) {
-    http_response_code(403);
-    echo json_encode([]);
-    exit;
-}
+require("config.php");
 require 'database.php';
 
 $id_proyecto = intval($_POST['id_proyecto'] ?? 0);

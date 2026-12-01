@@ -1,5 +1,5 @@
 <?php
-session_start(); 
+require("config.php");
 header('Content-Disposition: attachment; filename="computos.xls"');
 include 'database.php';
 ?>

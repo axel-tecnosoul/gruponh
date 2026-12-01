@@ -2,6 +2,24 @@
 
 La emisión se ejecuta al elegir **Emitir y guardar definitivo** en una factura de venta. Los borradores siguen siendo locales. El número correlativo lo consulta ARCA y se guarda localmente antes de enviar la solicitud.
 
+## Facturas de exportación E
+
+El código 19 usa WSFEXV1 (`wsfex` en WSAA). El certificado configurado se reutiliza, pero el servicio de facturación electrónica de exportación debe estar delegado, aceptado y asociado al computador fiscal para el CUIT emisor. El punto de venta debe corresponder a Comprobantes de Exportación - Web Services; las asociaciones locales no acreditan por sí solas esa habilitación.
+
+Antes de guardar una factura E, ejecutar únicamente el bloque «Factura E» al final de `consultas.sql`, que agrega `facturas_venta.datos_exportacion`. El sistema conserva esos datos en el borrador y en el snapshot fiscal. No se ejecutan migraciones automáticamente.
+
+Al elegir factura E se cargan automáticamente los países, unidades e Incoterms. Se reutilizan durante 24 horas en la sesión, separados por empresa y ambiente; el botón de actualización fuerza una nueva consulta a ARCA. Completar tipo de exportación, país e identificación del comprador (ID tributario extranjero y/o CUIT del país, al menos uno). Para clientes con país extranjero conocido, se precarga la identificación fiscal desde `cuentas.cuit`, conservando lo escrito manualmente o recuperado de un envío anterior; al cambiar el cliente se actualiza su identificación. La ficha de cuentas conserva el mismo campo, rotulado «CUIT / CUIL / Identificación fiscal».
+
+Elegir la unidad para facturar en cada ítem; se conserva en `facturas_venta_detalle.unidad_medida_exportacion`, independientemente de la unidad interna y sin convertir cantidades automáticamente. Ejecutar el bloque «Factura E: unidad de medida de exportación por ítem» de `consultas.sql` antes de guardar estos detalles. Los comprobantes anteriores conservan como respaldo la unidad general de su snapshot. Para bienes, indicar Incoterm y marcar si existen permisos de embarque; si existen, detallar sus números y destinos. Servicios y otros requieren fecha de pago. La representación PDF se genera en español.
+
+Los permisos se muestran únicamente para bienes, y sus números y destinos solo al seleccionar que existen. El detalle del Incoterm se muestra al elegir un Incoterm; es opcional. Incoterm y fecha de pago siguen disponibles como opcionales en los casos donde WSFEX no los exige. Las reglas se comparten entre la validación PHP y el formulario. Los controles ocultos no se envían y los borradores permiten datos de exportación incompletos.
+
+La forma de pago WSFEX es obligatoria y admite hasta 50 caracteres. Se sugiere desde las condiciones de venta cuando entran completas; puede editarse un resumen y las condiciones internas completas se conservan en el snapshot y en las observaciones comerciales enviadas a WSFEX. La consulta de catálogos informa sus estados de carga, éxito y error. Si WSAA no autoriza al computador, el mensaje orienta a WSASS en homologación o a la delegación y asociación del certificado en producción.
+
+El envío conserva el número y el Id de solicitud WSFEX antes de autorizar. Los Id se asignan con un bloqueo compartido por CUIT y ambiente, tomando el mayor entre el historial local y FEXGetLast_ID. La conciliación compara cabecera e ítems de FEXGetCMP. Un resultado incierto no genera automáticamente un nuevo envío. El reintento explícito de homologación conserva la solicitud y su Id originales.
+
+Las facturas E no calculan IVA ni admiten percepciones locales. Esta incorporación cubre facturas de exportación; las notas E y los regímenes especiales con opcionales adicionales requieren sus circuitos específicos. Los WSDL oficiales se distribuyen en `wsdl/wsfexv1*.wsdl`. Producción siempre conserva el CUIT real del emisor, aunque APP_ENV sea development.
+
 La comunicación ARCA está deshabilitada por defecto. Para guardar facturas definitivas sin validación ni envío remoto, no configure `FACTURACION_ARCA_HABILITADA` (o asígnele `0`). Para habilitar la validación y emisión, establezca `FACTURACION_ARCA_HABILITADA=1` en la configuración de entorno de PHP/Apache. Los endpoints de emisión y conciliación también verifican esta variable.
 
 ## Instalación

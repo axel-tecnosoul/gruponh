@@ -1,5 +1,5 @@
 <?php
-session_start(); 
+require("config.php");
 header('Content-Disposition: attachment; filename="facturas_compra.xls"');
 include 'database.php';
 ?>

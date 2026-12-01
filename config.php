@@ -75,6 +75,7 @@ session_set_cookie_params(SESSION_TIMEOUT);
 
 // 3. Iniciar sesión
 session_start();
+require_once __DIR__ . '/funciones.php';
 
 // 4. Regenerar ID de sesión cada 10 minutos (600 s)
 if (!isset($_SESSION['CREATED'])) {
@@ -84,18 +85,23 @@ if (!isset($_SESSION['CREATED'])) {
   $_SESSION['CREATED'] = time();
 }
 
-// 5. Timeout por inactividad de 15 minutos (SESSION_TIMEOUT s)
-if (isset($_SESSION['LAST_REQUEST_TIME']) && (time()-$_SESSION['LAST_REQUEST_TIME']>SESSION_TIMEOUT)) {
-  $isAjax = !empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest';
+// 5. Controlar la expiración y la pérdida de sesión antes de procesar cualquier envío.
+$sesionVencida = isset($_SESSION['LAST_REQUEST_TIME']) && time() - $_SESSION['LAST_REQUEST_TIME'] > SESSION_TIMEOUT;
+$usuarioNoAutenticado = empty($_SESSION['user']['id']) || empty($_SESSION['user']['permisos']);
+if ($sesionVencida || $usuarioNoAutenticado) {
+  $urlLoginSesion = obtenerUrlLoginSesion();
+  $isAjax = isset($_SERVER['HTTP_X_REQUESTED_WITH']) && is_string($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest';
 
-  session_unset();
-  session_destroy();
+  if ($sesionVencida) {
+    session_unset();
+    session_destroy();
+  }
 
   if ($isAjax) {
     header('Content-Type: application/json', true, 401);
     echo json_encode(['error' => 'session_expired']);
   } else {
-    header('Location: login.php?sesion=1');
+    header('Location: ' . $urlLoginSesion, true, 303);
   }
   exit;
 }
@@ -103,17 +109,10 @@ if (isset($_SESSION['LAST_REQUEST_TIME']) && (time()-$_SESSION['LAST_REQUEST_TIM
 // Actualizar timestamp de la última petición
 $_SESSION['LAST_REQUEST_TIME'] = time();
 
-// 6. Comprobación de login
-if (empty($_SESSION['user']['id']) or empty($_SESSION['user']['permisos'])) {
-  header('Location: login.php?sesion=1');
-  exit;
-}
-
 // 7. Definir zona horaria
 date_default_timezone_set("America/Argentina/Buenos_Aires");
 define('FECHA_HOY', date('Y-m-d'));
 
 // Preparar variable para el JS
 $expiresAt = $_SESSION['LAST_REQUEST_TIME'] + SESSION_TIMEOUT;
-include_once 'funciones.php';
 require_once __DIR__ . '/permisos.php';

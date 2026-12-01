@@ -1,9 +1,5 @@
 <?php
-session_start();
-if (empty($_SESSION['user'])) {
-  header("Location: index.php");
-  die("Redirecting to index.php");
-}
+require("config.php");
 include 'database.php';
 $prod = isset($_REQUEST['prod']) ? (int)$_REQUEST['prod'] : null;
 $prodQuery = $prod ? '?prod=' . $prod : '';

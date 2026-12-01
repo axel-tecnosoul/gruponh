@@ -6,6 +6,85 @@ function escaparHtml(?string $valor): string {
   return htmlspecialchars($valor ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function normalizarUrlRetornoSesion($url): string {
+  if (!is_string($url) || $url === '' || preg_match('/[\x00-\x20\x7F]/', $url)) {
+    return '';
+  }
+
+  $urlDecodificada = rawurldecode($url);
+  if (preg_match('/[\x00-\x1F\x7F]/', $urlDecodificada) || strpos($urlDecodificada, '\\') !== false) {
+    return '';
+  }
+
+  $partes = parse_url($url);
+  if ($partes === false || isset($partes['user']) || isset($partes['pass'])) {
+    return '';
+  }
+
+  if (isset($partes['scheme']) || isset($partes['host'])) {
+    $hostActual = parse_url('http://' . ($_SERVER['HTTP_HOST'] ?? ''), PHP_URL_HOST);
+    if (!isset($partes['scheme'], $partes['host']) || !in_array(strtolower($partes['scheme']), ['http', 'https'], true)) {
+      return '';
+    }
+    if (!is_string($hostActual) || strcasecmp($partes['host'], $hostActual) !== 0) {
+      return '';
+    }
+  }
+
+  $ruta = rawurldecode($partes['path'] ?? '');
+  $nombreScript = str_replace('\\', '/', $_SERVER['SCRIPT_NAME'] ?? '/login.php');
+  $directorio = rtrim(str_replace('\\', '/', dirname($nombreScript)), '/.');
+  $archivoScript = str_replace('\\', '/', $_SERVER['SCRIPT_FILENAME'] ?? '');
+  $raizSistema = str_replace('\\', '/', __DIR__) . '/';
+
+  // Resolver la raíz del ERP también cuando la pantalla está en una subcarpeta.
+  if (strncasecmp($archivoScript, $raizSistema, strlen($raizSistema)) === 0) {
+    $sufijoScript = '/' . substr($archivoScript, strlen($raizSistema));
+    if (substr($nombreScript, -strlen($sufijoScript)) === $sufijoScript) {
+      $directorio = rtrim(substr($nombreScript, 0, -strlen($sufijoScript)), '/');
+    }
+  }
+
+  $rutaRelativa = $ruta;
+  if (strpos($ruta, '/') === 0) {
+    $prefijoSistema = $directorio . '/';
+    if (strpos($ruta, $prefijoSistema) !== 0) {
+      return '';
+    }
+    $rutaRelativa = substr($ruta, strlen($prefijoSistema));
+  }
+
+  $archivo = basename($rutaRelativa);
+  $esPantallaMigrador = $rutaRelativa === 'migracion/migrarCuentas.php';
+  if ($rutaRelativa !== $archivo && !$esPantallaMigrador) {
+    return '';
+  }
+
+  // Solo se retoman pantallas; las acciones y los endpoints no deben ejecutarse al ingresar.
+  $patronPantalla = '/^(?:dashboard|(?:listar|ver|modificar|nuev[ao]|adjuntar|agregar|conjuntos|configurar|gestionar|import|imprimir|informe|ingresar|items|mapa|procesos|reporte|revision)[A-Z][A-Za-z0-9]*)\.php$/D';
+  $patronAccion = '/^(?:modificarEstado(?:Compra|Computo|FacturaVenta|ListaCorte|OT|PackingList|Pedido|PosicionOT)|modificarCantidadesPosicionesOT|nuevaRevisionPackingList|revisionOC)\.php$/D';
+  if (!$esPantallaMigrador && (!preg_match($patronPantalla, $archivo) || preg_match($patronAccion, $archivo) || preg_match('/(?:Ajax|Script)\.php$/i', $archivo))) {
+    return '';
+  }
+  if (!is_file(__DIR__ . '/' . $rutaRelativa)) {
+    return '';
+  }
+
+  $retorno = $rutaRelativa;
+  if (isset($partes['query']) && $partes['query'] !== '') {
+    $retorno .= '?' . $partes['query'];
+  }
+  if (isset($partes['fragment']) && $partes['fragment'] !== '') {
+    $retorno .= '#' . $partes['fragment'];
+  }
+
+  return $retorno;
+}
+
+function obtenerUrlLoginSesion(): string {
+  return 'login.php?sesion=1';
+}
+
 /**
  * Obtiene la configuraciÃ³n SMTP.
  * Si APP_ENV=development y existe un archivo config.dev.php en la raÃ­z,

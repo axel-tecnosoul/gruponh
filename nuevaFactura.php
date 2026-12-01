@@ -62,6 +62,64 @@ if ($vista === 'venta') {
     $actividadesDisponibles = $qActividades->fetchAll(PDO::FETCH_ASSOC);
     Database::disconnect();
   }
+}
+
+$tiposFacturaVenta = [];
+$condicionesIvaEmpresas = [];
+$condicionesIvaClientes = [];
+$identificacionesExtranjerasClientes = [];
+$clientesFacturaDisponibles = [];
+$sugerenciasFacturaPorIva = [];
+$tipoSeleccionado = codigoArcaDesdeTipo($_POST['id_tipo_comprobante'] ?? $facturaData['id_tipo_comprobante'] ?? 0);
+$pdoCatalogosFactura = Database::connect();
+$tiposComprobanteDisponibles = $pdoCatalogosFactura->query('SELECT codigo, descripcion FROM arca_tipos_comprobante ORDER BY codigo')->fetchAll(PDO::FETCH_ASSOC);
+if ($vista === 'venta') {
+  $tiposFacturaVenta = FacturacionARCA::tiposFacturaVenta();
+  $sugerenciasFacturaPorIva = FacturacionARCA::sugerenciasFacturaPorIva();
+  $tiposComprobanteDisponibles = array_filter($tiposComprobanteDisponibles, static function ($tipo) use ($tiposFacturaVenta) {
+    return isset($tiposFacturaVenta[(int)$tipo['codigo']]);
+  });
+  $empresasIva = $pdoCatalogosFactura->query('SELECT id, id_condicion_iva FROM empresas')->fetchAll(PDO::FETCH_KEY_PAIR);
+  $condicionesIvaEmpresas = array_map('intval', $empresasIva);
+  if ($preseleccionado) {
+    $idClienteFactura = (int)($_POST['id_cuenta_destino'] ?? $proyectoDatos['id_cliente'] ?? 0);
+    $qClienteIva = $pdoCatalogosFactura->prepare(
+      'SELECT c.id, c.id_condicion_iva, c.cuit, p.iso AS pais_iso
+       FROM cuentas c LEFT JOIN paises p ON p.id = c.id_pais WHERE c.id = ?'
+    );
+    $qClienteIva->execute([$idClienteFactura]);
+    $clientesFacturaDisponibles = $qClienteIva->fetchAll(PDO::FETCH_ASSOC);
+  } else {
+    $clientesFacturaDisponibles = $pdoCatalogosFactura->query(
+      'SELECT c.id, c.nombre, c.id_condicion_iva, c.cuit, p.iso AS pais_iso
+       FROM cuentas c LEFT JOIN paises p ON p.id = c.id_pais
+       WHERE (c.id_tipo_cuenta = 1 OR c.id IN (SELECT id_cuenta FROM cuentas_x_tipos_cuenta WHERE id_tipo_cuenta = 1))
+         AND c.activo = 1 AND c.anulado = 0'
+    )->fetchAll(PDO::FETCH_ASSOC);
+  }
+  foreach ($clientesFacturaDisponibles as $clienteFactura) {
+    $idClienteCatalogo = (int)$clienteFactura['id'];
+    $condicionesIvaClientes[$idClienteCatalogo] = (int)$clienteFactura['id_condicion_iva'];
+    $paisIso = strtoupper(trim((string)($clienteFactura['pais_iso'] ?? '')));
+    $identificacionFiscal = trim((string)($clienteFactura['cuit'] ?? ''));
+    if ($paisIso !== '' && $paisIso !== 'AR' && $identificacionFiscal !== ''
+        && !preg_match('/^0+$/D', $identificacionFiscal)) {
+      $identificacionesExtranjerasClientes[$idClienteCatalogo] = $identificacionFiscal;
+    }
+  }
+}
+Database::disconnect();
+$datosExportacionFormulario = [];
+if ($vista === 'venta') {
+  $exportacionGuardada = json_decode((string)($facturaData['datos_exportacion'] ?? '{}'), true);
+  $exportacionFormulario = $_POST['exportacion'] ?? $exportacionGuardada;
+  if (is_array($exportacionFormulario)) {
+    foreach ($exportacionFormulario as $campo => $valor) {
+      if (is_string($valor) || is_int($valor) || $campo === 'permisos' && is_array($valor)) {
+        $datosExportacionFormulario[$campo] = $valor;
+      }
+    }
+  }
 } ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -221,29 +279,29 @@ if ($vista === 'venta') {
                           </div>
                         </div>
 
-                        <?php if ($vista === 'venta'): ?>
+                        <?php if ($vista === 'venta') { ?>
                         <div class="form-group row">
-                          <label class="col-sm-4 col-form-label">Cliente(*)</label>
-                          <div class="col-sm-8">
-                            <?php if ($preseleccionado): ?>
-                              <p class="form-control-plaintext"><?= htmlspecialchars($clienteLabel) ?></p>
-                              <input type="hidden" name="id_cuenta_destino" id="id_cuenta_destino" value="<?= (int)($_POST['id_cuenta_destino'] ?? $proyectoDatos['id_cliente'] ?? 0) ?>" data-exento="<?= (int)($proyectoDatos['id_condicion_iva'] ?? 0) === 5 ? 'true' : 'false' ?>">
-                            <?php else: ?>
-                            <select name="id_cuenta_destino" id="id_cuenta_destino" class="js-example-basic-single col-sm-12" required>
-                              <option value="">Seleccione...</option>
-                              <?php
-                              $pdo = Database::connect();
-                              $q = $pdo->prepare("SELECT id, nombre FROM cuentas WHERE (id_tipo_cuenta in (1) or id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta in (1))) AND activo = 1 AND anulado = 0");
-                              $q->execute();
-                              while ($f = $q->fetch(PDO::FETCH_ASSOC)) {
-                                $esExento = (int)$f['id_condicion_iva'] === 5 ? 'true' : 'false';
-                                $clienteSeleccionado = (int)($_POST['id_cuenta_destino'] ?? $facturaData['id_cuenta_destino'] ?? 0) === (int)$f['id'] ? ' selected' : '';
-                                echo "<option value='{$f['id']}' data-exento='{$esExento}'$clienteSeleccionado>" . htmlspecialchars($f['nombre']) . "</option>";
-                              }
-                              Database::disconnect();
-                              ?>
-                            </select>
-                            <?php endif; ?>
+                          <label class="col-sm-4 col-form-label" for="id_cuenta_destino">Cliente(*)</label>
+                          <div class="col-sm-8"><?php
+                            if ($preseleccionado) { ?>
+                              <p class="form-control-plaintext"><?=escaparHtml($clienteLabel)?></p>
+                              <input type="hidden" name="id_cuenta_destino" id="id_cuenta_destino" value="<?=$idClienteFactura?>" data-exento="<?php
+                                if (($condicionesIvaClientes[$idClienteFactura] ?? 0) === 5) { ?>true<?php
+                                } else { ?>false<?php
+                                } ?>"><?php
+                            } else { ?>
+                              <select name="id_cuenta_destino" id="id_cuenta_destino" class="js-example-basic-single col-sm-12" required>
+                                <option value="">Seleccione...</option><?php
+                                foreach ($clientesFacturaDisponibles as $f) { ?>
+                                  <option value="<?=(int)$f['id']?>" data-exento="<?php
+                                    if ((int)$f['id_condicion_iva'] === 5) { ?>true<?php
+                                    } else { ?>false<?php
+                                    } ?>"<?php
+                                    if ((int)($_POST['id_cuenta_destino'] ?? $facturaData['id_cuenta_destino'] ?? 0) === (int)$f['id']) { ?> selected<?php
+                                    } ?>><?=escaparHtml($f['nombre'])?></option><?php
+                                } ?>
+                              </select><?php
+                            } ?>
                           </div>
                         </div>
 
@@ -275,7 +333,7 @@ if ($vista === 'venta') {
                             <?php endif; ?>
                           </div>
                         </div>
-                        <?php else: ?>
+                        <?php } else { ?>
                         <div class="form-group row">
                           <label class="col-sm-4 col-form-label">Proveedor(*)</label>
                           <div class="col-sm-8">
@@ -302,7 +360,7 @@ if ($vista === 'venta') {
                             <?php endif; ?>
                           </div>
                         </div>
-                        <?php endif; ?>
+                        <?php } ?>
 
                         <?php
                         // Punto de venta actual (alta: vacío; edición: prefijo de numero PPPP-NNNNNNNN).
@@ -319,49 +377,48 @@ if ($vista === 'venta') {
                         }
                         ?>
                         <div class="form-group row">
-                          <label class="col-sm-4 col-form-label">Punto de venta(*)</label>
-                          <div class="col-sm-8">
-                            <?php if ($vista === 'venta'): ?>
-                            <select name="punto_venta" id="punto_venta" class="js-example-basic-single col-sm-12" required>
-                              <option value="">Seleccione la empresa primero...</option>
-                            </select>
-                            <?php else: ?>
-                            <div class="input-group">
-                              <input name="punto_venta" type="text" maxlength="5"
-                                class="form-control" required
-                                style="width:80px;flex:none;" value="<?= htmlspecialchars($pvActual) ?>"
-                                id="punto_venta" oninput="this.value=this.value.replace(/\D/g,'')">
-                              <div class="input-group-append">
-                                <span class="input-group-text">-</span>
-                              </div>
-                              <input name="nro_comprobante" type="text" maxlength="8"
-                                class="form-control" required
-                                value="<?= htmlspecialchars($ncActual) ?>"
-                                id="nro_comprobante" oninput="this.value=this.value.replace(/\D/g,'')">
-                            </div>
-                            <?php endif; ?>
+                          <span class="col-sm-4 col-form-label" id="etiquetaPuntosVenta">Punto de venta(*)</span>
+                          <div class="col-sm-8"><?php
+                            if ($vista === 'venta') { ?>
+                              <input type="hidden" id="punto_venta" value="">
+                              <div id="opcionesPuntosVenta" class="d-flex flex-column align-items-start text-left" role="radiogroup" aria-labelledby="etiquetaPuntosVenta"></div>
+                              <small id="estadoPuntosVenta" class="form-text text-muted" role="status">Seleccione la empresa primero...</small>
+                              <template id="plantillaPuntoVenta">
+                                <div class="custom-control custom-radio mb-2">
+                                  <input type="radio" name="punto_venta" class="custom-control-input">
+                                  <label class="custom-control-label"></label>
+                                </div>
+                              </template><?php
+                            } else { ?>
+                              <div class="input-group">
+                                <input name="punto_venta" type="text" maxlength="5"
+                                  class="form-control" required
+                                  style="width:80px;flex:none;" value="<?=escaparHtml($pvActual)?>"
+                                  id="punto_venta" aria-labelledby="etiquetaPuntosVenta" oninput="this.value=this.value.replace(/\D/g,'')">
+                                <div class="input-group-append">
+                                  <span class="input-group-text">-</span>
+                                </div>
+                                <input name="nro_comprobante" type="text" maxlength="8"
+                                  class="form-control" required
+                                  value="<?=escaparHtml($ncActual)?>"
+                                  id="nro_comprobante" oninput="this.value=this.value.replace(/\D/g,'')">
+                              </div><?php
+                            } ?>
                           </div>
                         </div>
 
                         <div class="form-group row">
-                          <label class="col-sm-4 col-form-label">Tipo Comprobante(*)</label>
+                          <label class="col-sm-4 col-form-label" for="id_tipo_comprobante">Tipo Comprobante(*)</label>
                           <div class="col-sm-8">
                             <select name="id_tipo_comprobante" id="id_tipo_comprobante" class="js-example-basic-single col-sm-12" required>
-                              <option value="">Seleccione...</option>
-                              <?php
-                              $pdo = Database::connect();
-                              $q = $pdo->prepare("SELECT codigo, descripcion FROM arca_tipos_comprobante ORDER BY codigo");
-                              $q->execute();
-                              while ($f = $q->fetch(PDO::FETCH_ASSOC)) {
+                              <option value="">Seleccione...</option><?php
+                              foreach ($tiposComprobanteDisponibles as $f) {
                                 $codigoAfip = (int)$f['codigo'];
-                                $letraOpt = letraComprobanteDesdeTipo($f['descripcion'], $codigoAfip);
-                                $tipoSeleccionado = (int)($_POST['id_tipo_comprobante'] ?? $facturaData['id_tipo_comprobante'] ?? 0);
-                                if ($tipoSeleccionado >= 1001) $tipoSeleccionado -= 1000;
-                                $selTipo = $tipoSeleccionado === $codigoAfip ? ' selected' : '';
-                                echo "<option value='{$codigoAfip}' data-codigo='$codigoAfip' data-letra='$letraOpt'$selTipo>" . str_pad($codigoAfip, 3, '0', STR_PAD_LEFT) . ' - ' . htmlspecialchars($f['descripcion']) . "</option>";
-                              }
-                              Database::disconnect();
-                              ?>
+                                $letraOpt = letraComprobanteDesdeTipo($f['descripcion'], $codigoAfip); ?>
+                                <option value="<?=$codigoAfip?>" data-codigo="<?=$codigoAfip?>" data-letra="<?=escaparHtml($letraOpt)?>"<?php
+                                  if ($tipoSeleccionado === $codigoAfip) { ?> selected<?php
+                                  } ?>><?=str_pad($codigoAfip, 3, '0', STR_PAD_LEFT)?> - <?=escaparHtml($f['descripcion'])?></option><?php
+                              } ?>
                             </select>
                             <input type="hidden" name="id_letra_comprobante" id="id_letra_comprobante" value="">
                             <small id="tipoHabilitadosHint" class="text-danger d-none"></small>
@@ -576,7 +633,7 @@ if ($vista === 'venta') {
                     <h5>Datos para ARCA</h5>
                   </div>
                   <div class="card-body">
-                    <div class="form-group row mb-4">
+                    <div class="form-group row mb-4" id="conceptoLocalArca">
                       <label class="col-sm-3 col-form-label" for="concepto_arca">Concepto(*)</label>
                       <div class="col-sm-9">
                         <?php $conceptoArca = (int)($_POST['concepto_arca'] ?? 2); ?>
@@ -587,6 +644,7 @@ if ($vista === 'venta') {
                         </select>
                       </div>
                     </div>
+                    <?php include __DIR__ . '/formularioExportacionFactura.php'; ?>
                     <div id="arcaPeriodoServicio">
                       <div class="form-group row" id="arcaFechasServicio">
                         <label class="col-sm-3 col-form-label" for="fecha_servicio_desde">Período del servicio(*)</label>
@@ -673,13 +731,19 @@ if ($vista === 'venta') {
 
                     <div id="topeMaximo" style="color:red; text-align:right; padding:4px 0; font-weight:bold;"></div>
 
-                    <div class="form-group row">
-                      <?php if ($vista === 'venta'): ?>
-                      <div class="col-md-2 mb-2">
-                        <label class="col-form-label">N.C.M.</label>
-                        <input id="det_ncm" type="text" maxlength="20" class="form-control" value="<?= htmlspecialchars($ncmDefault ?? '73.08.20.00') ?>" placeholder="73.08.20.00">
-                      </div>
-                      <?php endif; ?>
+                    <div class="form-group row"><?php
+                      if ($vista === 'venta') { ?>
+                        <div class="col-md-2 mb-2">
+                          <label class="col-form-label" for="det_ncm">N.C.M.</label>
+                          <input id="det_ncm" type="text" maxlength="20" class="form-control" value="<?=escaparHtml($ncmDefault ?? '73.08.20.00')?>" placeholder="73.08.20.00">
+                          <div class="mt-2 d-none" id="campoUnidadExportacionItem">
+                            <label class="col-form-label" for="det_unidad_exportacion">Unidad para facturar(*)</label>
+                            <select id="det_unidad_exportacion" class="form-control" data-catalogo-exportacion="unidades">
+                              <option value="">Seleccione...</option>
+                            </select>
+                          </div>
+                        </div><?php
+                      } ?>
                       <div class="<?= $vista === 'venta' ? 'col-md-2' : 'col-md-3' ?> mb-2">
                         <label class="col-form-label">Concepto Contable(*)</label>
                           <select id="det_concepto" class="js-example-basic-single col-sm-12">
@@ -773,7 +837,7 @@ if ($vista === 'venta') {
                 </div>
 
                 <!-- CARD 3 - RETENCIONES / PERCEPCIONES -->
-                <div class="card">
+                <div class="card" id="seccionRetencionesFactura">
                   <div class="card-header">
                     <h5><?= $vista === 'venta' ? 'Percepciones de Factura de Venta' : 'Retenciones de Factura de Compra' ?> <span id="countRetenciones"></span></h5>
                   </div>
@@ -898,7 +962,13 @@ if ($vista === 'venta') {
                           <?php if ($vista === 'venta'): ?>
                             <tr><td class="text-right">IVA:</td><td class="text-right" id="granIva">$ 0.00</td></tr>
                           <?php endif; ?>
-                          <tr><td class="text-right"><?= $vista === 'venta' ? 'Percepciones:' : 'Retenciones:' ?></td><td class="text-right" id="granRetenciones">$ 0.00</td></tr>
+                          <tr id="resumenRetencionesFactura">
+                            <td class="text-right"><?php
+                              if ($vista === 'venta') { ?>Percepciones:<?php
+                              } else { ?>Retenciones:<?php
+                              } ?></td>
+                            <td class="text-right" id="granRetenciones">$ 0.00</td>
+                          </tr>
                           <tr class="font-weight-bold" style="border-top: 2px solid #000;"><td class="text-right">Total:</td><td class="text-right" id="granTotal">$ 0.00</td></tr>
                         </table>
                       </div>
@@ -907,14 +977,16 @@ if ($vista === 'venta') {
                   <div class="card-footer">
                     <div class="col-sm-9 offset-sm-3">
                         <?php if ($vista === 'venta'): ?>
-                        <button type="button" class="btn btn-outline-primary" id="btnVistaPreviaFacturaVenta">
+                        <button type="button" class="btn btn-outline-primary d-none" id="btnVistaPreviaFacturaVenta" hidden>
                           Descargar vista previa PDF
                         </button>
                         <?php endif; ?>
                         <button type="submit" class="btn btn-primary" name="btn_definitivo" value="1">
                           <?= $vista === 'venta' ? 'Emitir y guardar definitivo' : 'Guardar Definitivo' ?>
                         </button>
-                        <button type="submit" class="btn btn-secondary" name="btn_temporal" value="1">
+                        <button type="submit" class="btn btn-secondary" name="btn_temporal" value="1"<?php
+                          if ($vista === 'venta') { ?> formnovalidate<?php
+                          } ?>>
                           Guardar Temporal
                         </button>
                       <a href="<?= $vista === 'venta' ? 'listarFacturasVenta.php' : 'listarFacturasCompra.php' ?>"
@@ -1000,6 +1072,23 @@ if ($vista === 'venta') {
       return parseFloat($('#totalDetalle').attr('data-raw')) || 0;
     }
 
+    function seleccionarUnidadExportacionItem(valor) {
+      var select = document.getElementById('det_unidad_exportacion');
+      if (!select) {
+        return;
+      }
+      if (valor === null || valor === undefined) {
+        valor = '';
+      }
+      valor = String(valor);
+      if (valor !== '' && !Array.from(select.options).some(function(opcion) {
+        return opcion.value === valor;
+      })) {
+        select.add(new Option(valor, valor));
+      }
+      select.value = valor;
+    }
+
     function renderDetalles() {
       actualizarProyectoDetalle();
       var tbody = $('#tablaDetalles tbody');
@@ -1042,8 +1131,19 @@ if ($vista === 'venta') {
           }
 
           var ncmTd = '';
+          var unidadHtml = '';
           <?php if ($vista === 'venta'): ?>
           ncmTd = '<td>' + htmlEsc(item.ncm || <?= json_encode($ncmDefault ?? '73.08.20.00') ?>) + '</td>';
+          if ($('#id_tipo_comprobante').val() === '19' && item.unidad_medida_exportacion !== null && item.unidad_medida_exportacion !== undefined) {
+            var unidadTexto = String(item.unidad_medida_exportacion);
+            var opcionUnidad = $('#det_unidad_exportacion option').filter(function() {
+              return this.value === String(item.unidad_medida_exportacion);
+            });
+            if (opcionUnidad.length) {
+              unidadTexto = opcionUnidad.first().text();
+            }
+            unidadHtml = '<div class="small text-muted">Unidad para facturar: ' + htmlEsc(unidadTexto) + '</div>';
+          }
           <?php endif; ?>
 
           tbody.append(
@@ -1051,7 +1151,7 @@ if ($vista === 'venta') {
             '<td>' + (i + 1) + '</td>' +
             ncmTd +
             '<td>' + item.concepto_text + '</td>' +
-            '<td>' + (PROYECTO_DETALLE ? htmlEsc(PROYECTO_DETALLE) + ' ' : '') + (item.descripcion ? htmlEsc(item.descripcion) : '') + '</td>' +
+            '<td>' + (PROYECTO_DETALLE ? htmlEsc(PROYECTO_DETALLE) + ' ' : '') + (item.descripcion ? htmlEsc(item.descripcion) : '') + unidadHtml + '</td>' +
             '<td>' + imputacionesHtml + '</td>' +
             '<td class="text-right">' + monedaSimbolo + ' ' + formatNumber(totalSubImp) + '</td>' +
             '<td class="text-right">' + porcDesc.toFixed(2) + '%</td>' +
@@ -1078,17 +1178,26 @@ if ($vista === 'venta') {
       actualizarGranTotal();
     }
 
+    function retencionesFacturaActual() {
+      // Conserva lo cargado para recuperarlo si se vuelve a una factura local.
+      if (document.getElementById('datosExportacion') && $('#id_tipo_comprobante').val() === '19') {
+        return [];
+      }
+      return retenciones;
+    }
+
     function renderRetenciones() {
       var tbody = $('#tablaRetenciones tbody');
       tbody.empty();
       var total = 0;
+      var retencionesAplicables = retencionesFacturaActual();
 
-      if (retenciones.length === 0) {
+      if (retencionesAplicables.length === 0) {
         $('#contenedorTablaRetenciones').hide();
         $('#countRetenciones').text('');
       } else {
         $('#contenedorTablaRetenciones').show();
-        retenciones.forEach(function(item, i) {
+        retencionesAplicables.forEach(function(item, i) {
           total += item.monto;
           var base = item.base || (item.porcentaje > 0 ? item.monto / (item.porcentaje / 100) : item.monto);
           tbody.append(
@@ -1102,11 +1211,11 @@ if ($vista === 'venta') {
             '</tr>'
           );
         });
-        $('#countRetenciones').text('(' + retenciones.length + ')');
+        $('#countRetenciones').text('(' + retencionesAplicables.length + ')');
       }
 
       $('#totalRetenciones').text(monedaSimbolo + ' ' + formatNumber(total));
-      $('#retenciones_json').val(JSON.stringify(retenciones));
+      $('#retenciones_json').val(JSON.stringify(retencionesAplicables));
 
       actualizarGranTotal();
       if (typeof feather !== 'undefined') { feather.replace(); }
@@ -1339,20 +1448,23 @@ if ($vista === 'venta') {
 
     function actualizarGranTotal() {
       var subTotal = 0;
-      var retTotal = retenciones.reduce(function(total, item) {
+      var retTotal = retencionesFacturaActual().reduce(function(total, item) {
         return total + (parseFloat(item.monto) || 0);
       }, 0);
       var ivaTotal = 0;
       <?php if ($vista === 'venta'): ?>
       var basesPorAlicuota = {};
-      var esFacturaC = ($('#id_tipo_comprobante option:selected').data('letra') || '').toString().toUpperCase() === 'C';
+      var letraFactura = ($('#id_tipo_comprobante option:selected').data('letra') || '').toString().toUpperCase();
+      var esFacturaSinIva = ['C', 'E'].indexOf(letraFactura) !== -1;
       var cliente = $('#id_cuenta_destino');
       var clienteSeleccionado = cliente.is('select') ? cliente.find('option:selected') : cliente;
       var receptorExento = String(clienteSeleccionado.data('exento')) === 'true';
       detalles.forEach(function(item) {
         var tasa = parseFloat($('#det_concepto option[value="' + item.id_concepto + '"]').data('tasa'));
         if (!Number.isFinite(tasa)) tasa = 21;
-        if (esFacturaC || receptorExento) tasa = 0;
+        if (esFacturaSinIva || receptorExento) {
+          tasa = 0;
+        }
         var sub = 0;
         var impsData = item.imputaciones_data || [];
         if (impsData.length) {
@@ -1461,6 +1573,7 @@ if ($vista === 'venta') {
       $('#det_concepto').val(item.id_concepto).trigger('change');
       $('#det_descripcion').val(item.descripcion || '');
       $('#det_ncm').val(item.ncm || <?= json_encode($ncmDefault ?? '73.08.20.00') ?>);
+      seleccionarUnidadExportacionItem(item.unidad_medida_exportacion);
       $('#det_descuento').val(item.porcentaje_descuento || 0);
 
       // Select imputaciones in select2 y reconstruir sub-líneas con montos guardados
@@ -1554,7 +1667,14 @@ if ($vista === 'venta') {
       function actualizarCamposServicioARCA() {
         var requierePeriodo = $('#concepto_arca').val() !== '1';
         var esFce = esFacturaCreditoElectronica();
-        $('#arcaPeriodoServicio').toggle(requierePeriodo || esFce);
+        var esExportacion = $('#id_tipo_comprobante').val() === '19';
+        $('#seccionRetencionesFactura, #resumenRetencionesFactura').toggle(!esExportacion);
+        $('#seccionRetencionesFactura').find('input, select, button').prop('disabled', esExportacion);
+        renderRetenciones();
+        $('#datosExportacion').toggle(esExportacion);
+        document.getElementById('datosExportacion').dispatchEvent(new Event('actualizar-exportacion'));
+        $('#conceptoLocalArca').toggle(!esExportacion);
+        $('#arcaPeriodoServicio').toggle(!esExportacion && (requierePeriodo || esFce));
         $('#arcaFechasServicio').toggle(requierePeriodo);
         $('#fceVencimientoRow').toggle(requierePeriodo || esFce);
         $('#datosFce').toggle(esFce);
@@ -1566,7 +1686,9 @@ if ($vista === 'venta') {
         actualizarLetraDesdeTipo();
         actualizarCamposServicioARCA();
         actualizarVencimientoFce();
+        renderDetalles();
       });
+      document.addEventListener('catalogos-exportacion-actualizados', renderDetalles);
       function actualizarVencimientoFce() {
         if (!esFacturaCreditoElectronica() || fceFechaFijada) return;
         var selected = $('#condiciones_venta option:selected');
@@ -1583,6 +1705,7 @@ if ($vista === 'venta') {
       $('#condiciones_venta, #fecha_emitida').on('change', function() {
         fceFechaFijada = false;
         actualizarVencimientoFce();
+        document.getElementById('datosExportacion').dispatchEvent(new Event('sugerir-forma-pago-exportacion'));
       });
       $('#fecha_vencimiento_pago').on('input', function() { fceFechaFijada = true; });
       $('#formFactura').on('submit', function(e) {
@@ -1595,7 +1718,9 @@ if ($vista === 'venta') {
           alert('Complete el vencimiento, una cuenta CBU/alias y la opción de transferencia para la Factura de Crédito Electrónica.');
           return;
         }
-        if ($('#concepto_arca').val() === '1') return;
+        if ($('#id_tipo_comprobante').val() === '19' || $('#concepto_arca').val() === '1') {
+          return;
+        }
         var fechas = [
           $('#fecha_servicio_desde').val(),
           $('#fecha_servicio_hasta').val(),
@@ -1614,6 +1739,24 @@ if ($vista === 'venta') {
 
       var certVinculados = <?= json_encode(array_values(array_map('intval', (array)($certIds ?? [])))) ?>;
       var facturaEnEdicion = <?= !empty($editMode) ? 'true' : 'false' ?>;
+      var certificadosCondicionesPrecargadas = new Set(certVinculados.map(String));
+      function precargarCondicionesCertificados(ids, opciones) {
+        var select = $('#condiciones_venta');
+        var condiciones = new Set((select.val() || []).map(String));
+        ids.forEach(function(id) {
+          if (certificadosCondicionesPrecargadas.has(String(id))) {
+            return;
+          }
+          var certificado = opciones.find(function(opcion) {
+            return String(opcion.value) === String(id);
+          });
+          if (certificado && certificado.id_forma_pago) {
+            condiciones.add(String(certificado.id_forma_pago));
+            certificadosCondicionesPrecargadas.add(String(id));
+          }
+        });
+        select.val(Array.from(condiciones)).trigger('change');
+      }
       function cargarImputacionesVenta() {
         var idCliente = $('#id_cuenta_destino').val();
         var select = $('#det_imputaciones');
@@ -1644,7 +1787,7 @@ if ($vista === 'venta') {
               optEl.disabled = !!otraMoneda;
               select.append(optEl);
               if (seleccionado) { preseleccionados.push(String(row.id)); }
-              allOpts.push({ value: row.id, text: concepto, full_text: texto, concepto_text: concepto, restante: 1, oc_precio: parseFloat(row.monto_total) || 0, id_moneda: idMonedaCA, moneda: row.moneda || '' });
+              allOpts.push({ value: row.id, text: concepto, full_text: texto, concepto_text: concepto, restante: 1, oc_precio: parseFloat(row.monto_total) || 0, id_moneda: idMonedaCA, moneda: row.moneda || '', id_forma_pago: row.id_forma_pago });
             });
             select.attr('data-all-options', JSON.stringify(allOpts));
             if (preseleccionados.length) {
@@ -1811,7 +1954,10 @@ if ($vista === 'venta') {
               oc_precio: found.oc_precio || 0
             });
           }
-        });
+        });<?php
+        if ($vista === 'venta') { ?>
+        precargarCondicionesCertificados(selectedIds, opts);<?php
+        } ?>
         buildSubLines(items, false);
       });
 
@@ -1821,6 +1967,15 @@ if ($vista === 'venta') {
         var descripcion = $('#det_descripcion').val() || '';
         var ncm = $('#det_ncm').length ? ($('#det_ncm').val() || '') : '';
         var porcDescuento = parseFloat($('#det_descuento').val()) || 0;
+        var unidadExportacion = null;
+        if (document.getElementById('det_unidad_exportacion') && $('#id_tipo_comprobante').val() === '19') {
+          var unidadElegida = $('#det_unidad_exportacion').val();
+          if (unidadElegida === null || unidadElegida === '') {
+            alert('Seleccione la unidad para facturar este ítem.');
+            return;
+          }
+          unidadExportacion = parseInt(unidadElegida, 10);
+        }
 
         if (!idConcepto) {
           alert('Seleccione un concepto contable.');
@@ -1885,6 +2040,7 @@ if ($vista === 'venta') {
         var item = {
           id_concepto: idConcepto, concepto_text: conceptoText,
           descripcion: descripcion, ncm: ncm, porcentaje_descuento: porcDescuento,
+          unidad_medida_exportacion: unidadExportacion,
           cantidad: impsData.reduce(function(s, x) { return s + x.cantidad; }, 0), precio: 0,
           imputaciones: allImpIds, imputaciones_data: impsData, imputaciones_text: imputacionesText
         };
@@ -2027,6 +2183,11 @@ if ($vista === 'venta') {
           alert('Debe agregar al menos un ítem de detalle.');
           return false;
         }
+        if (document.getElementById('opcionesPuntosVenta') && !$('#punto_venta').val()) {
+          e.preventDefault();
+          alert('Seleccione un punto de venta.');
+          return false;
+        }
       });
       <?php endif; ?>
 
@@ -2043,24 +2204,38 @@ if ($vista === 'venta') {
       var puntoInicial = <?= json_encode((string)($_POST['punto_venta'] ?? $pvActual)) ?>;
       var tipoInicial = <?= (int)codigoArcaDesdeTipo($_POST['id_tipo_comprobante'] ?? ($facturaData['id_tipo_comprobante'] ?? 0)) ?>;
       var puntosPorNumero = {};
-
+      var condicionesIvaEmpresas = <?=json_encode($condicionesIvaEmpresas, JSON_FORCE_OBJECT)?>;
+      var condicionesIvaClientes = <?=json_encode($condicionesIvaClientes, JSON_FORCE_OBJECT)?>;
+      var sugerenciasFacturaPorIva = <?=json_encode($sugerenciasFacturaPorIva, JSON_FORCE_OBJECT)?>;
+      var tiposFacturaVenta = <?=json_encode($tiposFacturaVenta, JSON_FORCE_OBJECT)?>;
+      var conservarTipoInicial = <?=json_encode($editMode || $_SERVER['REQUEST_METHOD'] === 'POST')?>;
       var tiposCache = null;
 
-      // Hace que las opciones del tipo de comprobante reflejen los tipos
-      // asociados al punto de venta: sin punto elegido no se ve ninguna.
-      function filtrarTiposPorPunto() {
+      function tipoFacturaSugerido() {
+        var emisor = condicionesIvaEmpresas[$('#id_empresa').val()];
+        var receptor = condicionesIvaClientes[$('#id_cuenta_destino').val()];
+        if (sugerenciasFacturaPorIva[emisor]) {
+          return sugerenciasFacturaPorIva[emisor][receptor] || 0;
+        }
+        return 0;
+      }
+
+      function filtrarTiposPorPunto(sugerirPorCambioFiscal) {
         var $tc = $('#id_tipo_comprobante');
         var puntoVal = $('#punto_venta').val();
-        var tipos = puntoVal && puntosPorNumero[puntoVal] ? puntosPorNumero[puntoVal].tipos : null;
-        var tiposStr = Array.isArray(tipos) ? tipos.map(function (t) { return String(t).trim(); }) : [];
+        var tipos = [];
+        if (puntoVal && puntosPorNumero[puntoVal]) {
+          tipos = puntosPorNumero[puntoVal].tipos || [];
+        }
+        var tiposStr = tipos.map(String);
 
-        // Cache de las opciones generadas por PHP (se reusan en cada repoblado).
         if (!tiposCache) {
           tiposCache = [];
           $tc.find('option').each(function () {
             var codigo = $(this).data('codigo');
-            if (codigo === undefined || codigo === '' || codigo === null) return;
-            tiposCache.push($(this).detach());
+            if (codigo && tiposFacturaVenta[codigo]) {
+              tiposCache.push($(this).clone());
+            }
           });
         }
 
@@ -2068,87 +2243,132 @@ if ($vista === 'venta') {
         if (puntoVal && tiposStr.length) {
           tiposCache.forEach(function ($op) {
             if (tiposStr.indexOf(String($op.data('codigo'))) !== -1) {
-              nodos.push($op);
+              nodos.push($op.clone());
             }
           });
         }
 
         var valorPrevio = $tc.val();
+        if (tipoInicial) {
+          valorPrevio = String(tipoInicial);
+        }
         $tc.empty();
         $tc.append(new Option('Seleccione...', ''));
-        nodos.forEach(function ($op) { $tc.append($op); });
-
-        // Si el tipo previamente seleccionado ya no está entre los
-        // habilitados para este punto, se limpia la selección.
-        if (valorPrevio) {
-          var sigue = nodos.some(function ($op) { return String($op.val()) === String(valorPrevio); });
-          if (!sigue) {
-            $tc.val('');
+        nodos.forEach(function ($op) {
+          $tc.append($op);
+        });
+        var sigueHabilitado = nodos.some(function ($op) {
+          return String($op.val()) === String(valorPrevio);
+        });
+        $tc.val('');
+        if (sigueHabilitado && sugerirPorCambioFiscal !== true) {
+          $tc.val(valorPrevio);
+        }
+        var sugerido = tipoFacturaSugerido();
+        var sugeridoHabilitado = nodos.some(function ($op) {
+          return String($op.val()) === String(sugerido);
+        });
+        if ((!$tc.val() && !conservarTipoInicial) || sugerirPorCambioFiscal === true) {
+          if (sugeridoHabilitado) {
+            $tc.val(String(sugerido));
+          } else if (nodos.length === 1 && String(nodos[0].val()) === '19') {
+            $tc.val('19');
           }
         }
 
-        // Aviso cuando el punto elegido no tiene tipos asociados.
         var $hint = $('#tipoHabilitadosHint');
-        if ($hint.length) {
-          if (puntoVal && !tiposStr.length) {
-            $hint.text('El punto de venta elegido no tiene tipos de comprobante asociados.').removeClass('d-none');
-          } else {
-            $hint.addClass('d-none');
-          }
+        $hint.addClass('d-none');
+        if (puntoVal && !nodos.length) {
+          $hint.text('El punto de venta elegido no tiene tipos de factura configurados.').removeClass('d-none');
+        } else if (puntoVal && sugerido && !sugeridoHabilitado && $tc.val() !== '19') {
+          $hint.text('La factura común sugerida por la condición IVA no está configurada para este punto de venta.').removeClass('d-none');
         }
 
-        // Refrescar Select2: repuebla las opciones y el widget se reinicia.
         $tc.trigger('change');
-        try {
-          if ($tc.hasClass('select2-hidden-accessible')) {
-            $tc.select2('destroy');
-          }
-          $tc.select2();
-        } catch (e) {
-          if (window.console && console.error) { console.error(e); }
+        actualizarLetraDesdeTipo();
+      }
+
+      function actualizarPuntoVentaSeleccionado() {
+        var controles = Array.from(document.querySelectorAll('#opcionesPuntosVenta input[name="punto_venta"]'));
+        var seleccionado = controles.find(function(control) {
+          return control.checked;
+        });
+        document.getElementById('punto_venta').value = '';
+        controles.forEach(function(control) {
+          control.required = false;
+          control.setCustomValidity('');
+        });
+        if (seleccionado) {
+          document.getElementById('punto_venta').value = seleccionado.value;
+        } else if (controles.length) {
+          controles[0].required = true;
+          controles[0].setCustomValidity('Seleccione un punto de venta.');
         }
-        if (typeof actualizarLetraDesdeTipo === 'function') { actualizarLetraDesdeTipo(); }
       }
 
       function cargarPuntosVentaEmpresa() {
         var idEmpresa = $('#id_empresa').val();
-        var select = document.getElementById('punto_venta');
-        if (!select) return;
-        puntosPorNumero = {};
-        select.replaceChildren(new Option('Seleccione la empresa primero...', ''));
-        $('#id_tipo_comprobante').val('').trigger('change');
-        if (!idEmpresa) {
-          filtrarTiposPorPunto();
+        var contenedor = document.getElementById('opcionesPuntosVenta');
+        var estado = document.getElementById('estadoPuntosVenta');
+        if (!contenedor) {
           return;
         }
+        puntosPorNumero = {};
+        contenedor.replaceChildren();
+        document.getElementById('punto_venta').value = '';
+        estado.className = 'form-text text-muted';
+        estado.textContent = 'Seleccione la empresa primero...';
+        $('#id_tipo_comprobante').val('').trigger('change');
+        filtrarTiposPorPunto();
+        if (!idEmpresa) {
+          return;
+        }
+        estado.textContent = 'Cargando puntos de venta...';
         fetch('obtenerPuntosVentaEmpresa.php?id_empresa=' + encodeURIComponent(idEmpresa))
           .then(function(response) {
             return response.json().then(function(data) {
-              if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudieron cargar los puntos de venta.');
+              if (!response.ok || !data.ok) {
+                throw new Error(data.error || 'No se pudieron cargar los puntos de venta.');
+              }
               return data;
             });
           })
           .then(function(data) {
-            select.replaceChildren(new Option('Seleccione...', ''));
+            if (String($('#id_empresa').val()) !== String(idEmpresa)) {
+              return;
+            }
+            estado.textContent = '';
+            if (!data.puntos_venta.length) {
+              estado.textContent = 'La empresa no tiene puntos de venta activos configurados.';
+            }
             data.puntos_venta.forEach(function(point) {
-              puntosPorNumero[String(point.numero)] = point;
-              var etiqueta = String(point.numero).padStart(4, '0')
-                + (point.emision_tipo ? ' — ' + point.emision_tipo : '');
-              select.appendChild(new Option(etiqueta, String(point.numero)));
+              var numero = String(point.numero);
+              puntosPorNumero[numero] = point;
+              var fila = document.getElementById('plantillaPuntoVenta').content.cloneNode(true);
+              var control = fila.querySelector('input');
+              var etiqueta = fila.querySelector('label');
+              control.id = 'punto_venta_opcion_' + numero;
+              control.value = numero;
+              control.checked = numero === puntoInicial;
+              etiqueta.htmlFor = control.id;
+              etiqueta.textContent = numero.padStart(4, '0');
+              if (point.emision_tipo) {
+                etiqueta.textContent += ' — ' + point.emision_tipo;
+              }
+              contenedor.appendChild(fila);
             });
-            if (typeof puntoInicial !== 'undefined' && puntoInicial && puntosPorNumero[puntoInicial]) {
-              select.value = puntoInicial;
-              try { $(select).trigger('change'); } catch (e) {}
-            }
+            actualizarPuntoVentaSeleccionado();
             filtrarTiposPorPunto();
-            if (tipoInicial) {
-              var tipoSelect = $('#id_tipo_comprobante');
-              tipoSelect.val(String(tipoInicial));
-              if (tipoSelect.val()) tipoSelect.trigger('change');
-            }
+            puntoInicial = '';
+            tipoInicial = 0;
+            conservarTipoInicial = false;
           })
           .catch(function(error) {
-            if (window.console && console.error) { console.error(error); }
+            if (String($('#id_empresa').val()) !== String(idEmpresa)) {
+              return;
+            }
+            estado.className = 'form-text text-danger';
+            estado.textContent = error.message;
             filtrarTiposPorPunto();
           });
       }
@@ -2207,9 +2427,30 @@ if ($vista === 'venta') {
             }
           });
       }
-      $('#id_empresa').on('change', cargarPuntosVentaEmpresa);
+      $('#id_empresa').on('change', function() {
+        puntoInicial = '';
+        tipoInicial = 0;
+        conservarTipoInicial = false;
+        cargarPuntosVentaEmpresa();
+      });
       $('#id_empresa').on('change', function() { cargarActividadesEmpresa(false); });
-      $('#punto_venta').on('change', filtrarTiposPorPunto);
+      document.getElementById('opcionesPuntosVenta').addEventListener('change', function(evento) {
+        var seleccionado = evento.target;
+        if (!seleccionado.matches('input[name="punto_venta"]')) {
+          return;
+        }
+        actualizarPuntoVentaSeleccionado();
+        $('#punto_venta').trigger('change');
+      });
+      $('#punto_venta').on('change', function() {
+        conservarTipoInicial = false;
+        filtrarTiposPorPunto();
+      });
+      $('#id_cuenta_destino').on('change', function() {
+        tipoInicial = 0;
+        conservarTipoInicial = false;
+        filtrarTiposPorPunto(true);
+      });
       cargarPuntosVentaEmpresa();
       cargarActividadesEmpresa(true);
 

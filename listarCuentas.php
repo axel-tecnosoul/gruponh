@@ -1,10 +1,6 @@
 <?php
-session_start();
-if (empty($_SESSION['user'])) {
-  header("Location: index.php");
-  die("Redirecting to index.php");
-}
-include 'database.php';?>
+require("config.php");
+include 'database.php'; ?>
 <!DOCTYPE html>
 <html lang="en">
   <head><?php

@@ -1,4 +1,5 @@
 <?php
+	require("config.php");
 	// Devuelve nombres de cuentas existentes (no anuladas) para el autocompletado
 	// del campo "Nombre Corto" y la validación anti-duplicados.
 	//

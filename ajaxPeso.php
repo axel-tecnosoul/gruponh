@@ -1,4 +1,5 @@
 <?php
+require("config.php");
 include 'database.php';
 if(!empty($_POST["id_concepto"])) {
   $pdo = Database::connect();

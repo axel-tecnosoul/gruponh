@@ -1,5 +1,5 @@
 <?php
-session_start(); 
+require("config.php");
 header('Content-Disposition: attachment; filename="listas_corte.xls"');
 include 'database.php';
 require_once 'funciones.php';

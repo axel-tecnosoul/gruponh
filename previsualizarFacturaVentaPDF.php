@@ -76,7 +76,17 @@ try {
     if (!$voucherType) {
         throw new RuntimeException('Seleccione un tipo de comprobante válido.');
     }
+    FacturacionARCA::validarTipoFacturaVenta((int)$voucherType['codigo']);
     $letter = letraComprobanteDesdeTipo($voucherType['descripcion'], (int)$voucherType['codigo']);
+    $isExport = (int)$voucherType['codigo'] === 19;
+    $exportData = null;
+    if ($isExport) {
+        $exportInput = $_POST['exportacion'] ?? [];
+        if (!is_array($exportInput)) {
+            throw new RuntimeException('Los datos de exportación no son válidos.');
+        }
+        $exportData = FacturacionExportacionARCA::validarDatos($exportInput);
+    }
     $isFce = in_array((int)$voucherType['codigo'], [201, 206, 211], true);
     $remitoPuntoVenta = trim((string)($_POST['remito_punto_venta'] ?? ''));
     $remitoNumero = trim((string)($_POST['remito_numero'] ?? ''));
@@ -107,7 +117,7 @@ try {
     $fechaServicioDesde = (string)($_POST['fecha_servicio_desde'] ?? '');
     $fechaServicioHasta = (string)($_POST['fecha_servicio_hasta'] ?? '');
     $fechaVencimiento = (string)($_POST['fecha_vencimiento_pago'] ?? '');
-    if ((int)$concept !== 1 || $isFce) {
+    if (!$isExport && ((int)$concept !== 1 || $isFce)) {
         $serviceDates = (int)$concept !== 1;
         if ($serviceDates) {
         foreach ([$fechaServicioDesde, $fechaServicioHasta, $fechaVencimiento] as $serviceDate) {
@@ -209,6 +219,10 @@ try {
             throw new RuntimeException('Uno de los detalles de la factura no es válido.');
         }
         $conceptId = filter_var($item['id_concepto'] ?? null, FILTER_VALIDATE_INT);
+        $unidadExportacion = null;
+        if ($isExport) {
+            $unidadExportacion = FacturacionExportacionARCA::validarUnidadItem($item['unidad_medida_exportacion'] ?? $exportData['unidad']);
+        }
         if (!$conceptId || $conceptId < 1) {
             throw new RuntimeException('Seleccione un concepto válido en cada detalle.');
         }
@@ -259,11 +273,14 @@ try {
             throw new RuntimeException('El descuento del detalle debe estar entre 0 y 100%.');
         }
         $subtotal = round($subtotal * (1 - $discount / 100), 2);
-        $rate = ($letter === 'C' || $receiverExempt) ? 0.0 : (float)$conceptRow['tasa_iva'];
+        $rate = 0.0;
+        if (!in_array($letter, ['C', 'E'], true) && !$receiverExempt) {
+            $rate = (float)$conceptRow['tasa_iva'];
+        }
         if ($rate > 0) {
             $baseKey = number_format($rate, 4, '.', '');
             $basesPorAlicuota[$baseKey] = ($basesPorAlicuota[$baseKey] ?? 0) + (int)round($subtotal * 100);
-        } elseif ($receiverExempt) {
+        } elseif (!$isExport && $receiverExempt) {
             $importeExento += $subtotal;
         } else {
             $importeNoGravado += $subtotal;
@@ -280,6 +297,7 @@ try {
             'descuento_porcentaje' => $discount,
             'base_imponible' => $subtotal,
             'alicuota_iva' => $rate,
+            'unidad_medida_exportacion' => $unidadExportacion,
         ];
     }
 
@@ -308,6 +326,9 @@ try {
     $otherTaxes = [];
     $importeTributos = 0.0;
     $retenciones = json_decode((string)($_POST['retenciones_json'] ?? '[]'), true, 512, JSON_THROW_ON_ERROR);
+    if ($isExport && $retenciones) {
+        throw new RuntimeException('Quite las percepciones locales de la factura de exportación.');
+    }
     $qRegimen = $pdo->prepare('SELECT regimen, codigo, articulo, signo_vta FROM regimenes_facturacion WHERE id = ?');
     foreach (is_array($retenciones) ? $retenciones : [] as $retention) {
         $regimenId = filter_var($retention['id_regimen'] ?? null, FILTER_VALIDATE_INT);
@@ -361,6 +382,14 @@ try {
         'domicilio' => (string)$customer['direccion'],
         'condicion_iva' => (string)$customer['condicion_iva'],
     ];
+    if ($isExport) {
+        $receptor['cuit'] = $exportData['cuit_pais'];
+        $receptor['numero_documento'] = $exportData['cuit_pais'];
+        $receptor['id_impositivo'] = $exportData['id_impositivo'];
+        if ($exportData['fecha_pago'] !== '' && $exportData['fecha_pago'] < $invoiceDate) {
+            throw new RuntimeException('La fecha de pago de exportación no puede ser anterior a la emisión.');
+        }
+    }
     $detail = [
         'proyecto' => $projectCode,
         'observaciones' => trim((string)($_POST['observaciones'] ?? '')),
@@ -370,7 +399,12 @@ try {
         'remito' => $remitoText,
         'items' => $items,
         'fce' => $fceData,
+        'exportacion' => $exportData,
     ];
+    $paisesExportacion = [];
+    if (!empty($exportData)) {
+        $paisesExportacion = FacturacionExportacionARCA::obtenerPaises($pdo);
+    }
     $pdf = new FacturaVentaARCAPDF([
         'comprobante' => $comprobante,
         'emisor' => $emisor,
@@ -389,6 +423,7 @@ try {
         'copias_multiples' => in_array($letter, ['A', 'B', 'C'], true),
         'pie' => 'VISTA PREVIA - SIN VALIDEZ FISCAL',
         'qr_file' => null,
+        'paises_exportacion' => $paisesExportacion,
     ]);
     $pdfContent = $pdf->generar();
     header('Content-Type: application/pdf');

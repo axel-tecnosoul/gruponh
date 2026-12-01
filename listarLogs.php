@@ -1,13 +1,6 @@
-<?php 
-ini_set( "session.gc_maxlifetime", 600 );
-session_start(); 
-if(empty($_SESSION['user']))
-{
-	header("Location: index.php");
-	die("Redirecting to index.php"); 
-}
-include 'database.php';
-?>
+<?php
+require("config.php");
+include 'database.php'; ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>

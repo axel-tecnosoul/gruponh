@@ -29,8 +29,11 @@ $esOpCM = esOperacionesSinEconomico();?>
         cursor: default;
       }
       #tablaDetalleOCC {
-        background-color: #ffffff;
+        /*background-color: #ffffff;*/
         width: 100%;
+      }
+      #tablaDetalleOCC tbody tr td {
+        background-color: #ffffff;
       }
       #tablaDetalleOCC tbody tr.occ-grouped-member td {
         background-color: #eef8ff;
@@ -467,7 +470,7 @@ $esOpCM = esOperacionesSinEconomico();?>
             }
           });
         });
-        
+
         //$('#tablaOCC').find("tbody tr td").not(":last-child").on( 'click', function () {
         $(document).on("click","#tablaOCC tbody tr td", function(){
           var t=$(this).parent();

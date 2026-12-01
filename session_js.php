@@ -4,8 +4,13 @@ if (!isset($expiresAt) || !defined('WARNING_OFFSET')) {
   // si no están, salimos sin imprimir nada
   return;
 }
-?>
+
+$urlLoginSesion = obtenerUrlLoginSesion();
+$paginaRetornoSesion = normalizarUrlRetornoSesion($_SERVER['REQUEST_URI'] ?? null); ?>
+<script src="assets/js/retorno-sesion.js?v=<?=filemtime(__DIR__ . '/assets/js/retorno-sesion.js')?>"></script>
 <script>
+window.retornoSesion.guardar(<?=json_encode($paginaRetornoSesion, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>);
+
 // Offset de aviso y expiración (segundos), inyectados desde PHP
 const WARNING_OFFSET   = <?= WARNING_OFFSET ?>;
 let sessionExpiresAt   = <?= $expiresAt ?>;
@@ -15,7 +20,7 @@ let warningTime        = sessionExpiresAt - WARNING_OFFSET;
 function msUntil(ts) { return (ts * 1000) - Date.now(); }
 
 // Crea el canal para sincronizar entre pestañas
-const bc = new BroadcastChannel('session-channel');
+const bc = window.retornoSesion.canal;
 
 function showWarning() {
   if (Date.now() >= sessionExpiresAt * 1000) return;
@@ -40,7 +45,7 @@ function showWarning() {
 
 function expireSession() {
   alert("Sesión expirada. Serás redirigido al login.");
-  window.location = 'login.php?sesion=1';
+  window.location.replace(<?=json_encode($urlLoginSesion, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>);
 }
 
 function resetTimers() {

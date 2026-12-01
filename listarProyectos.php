@@ -1,9 +1,5 @@
 <?php
-session_start();
-if (empty($_SESSION['user'])) {
-    header("Location: index.php");
-    die("Redirecting to index.php");
-}
+require("config.php");
 include 'database.php';
 $estadosProyectoPost = array_values(array_filter(array_map('intval', (array)($_POST['id_estado'] ?? []))));
 $estadosProyectoSeleccionados = empty($_POST) ? [2] : $estadosProyectoPost;

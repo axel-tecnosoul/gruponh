@@ -1,9 +1,5 @@
 <?php
-session_start();
-if (empty($_SESSION['user'])) {
-  header("Location: index.php");
-  die("Redirecting to index.php");
-}
+require("config.php");
 require_once __DIR__ . "/permisos.php";
 include 'database.php';
 // Control de acceso: si existe la acción Menu_Empresas y el usuario no la tiene, redirigir

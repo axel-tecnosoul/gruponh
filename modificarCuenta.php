@@ -169,8 +169,8 @@
 							<div class="col-sm-9"><input name="razon_social" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['razon_social']; ?>"></div>
 							</div>
 							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">CUIT / CUIL(*)</label>
-							<div class="col-sm-9"><input name="cuit" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['cuit']; ?>"></div>
+							<label class="col-sm-3 col-form-label" for="cuit">CUIT / CUIL / Identificación fiscal(*)</label>
+							<div class="col-sm-9"><input id="cuit" name="cuit" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['cuit'])?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Contacto</label>

@@ -1,4 +1,5 @@
 <?php
+	require("config.php");
 	// Devuelve nombres de sitios principales existentes para el autocompletado
 	// del campo "Nombre Sitio" y la validación anti-duplicados.
 	//

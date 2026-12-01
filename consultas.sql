@@ -1322,3 +1322,42 @@ WHERE NOT EXISTS (
     SELECT 1 FROM `tipos_cuenta`
     WHERE UPPER(TRIM(`tipo_cuenta`)) = 'META'
 );
+
+-- Factura E: ejecutar este bloque antes de guardar facturas de exportación.
+-- Conserva los datos de exportación en borradores y en la copia fiscal histórica.
+SET @columna_exportacion_existe = (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturas_venta'
+      AND COLUMN_NAME = 'datos_exportacion'
+);
+SET @sql_columna_exportacion = IF(
+    @columna_exportacion_existe = 0,
+    'ALTER TABLE facturas_venta ADD COLUMN datos_exportacion LONGTEXT NULL',
+    'SELECT 1'
+);
+PREPARE columna_exportacion FROM @sql_columna_exportacion;
+EXECUTE columna_exportacion;
+DEALLOCATE PREPARE columna_exportacion;
+
+-- Factura E: unidad de medida de exportación por ítem.
+-- Ejecutar este bloque antes de guardar ítems de exportación con unidades diferentes.
+SET @unidad_exportacion_existe = (
+    SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturas_venta_detalle'
+      AND COLUMN_NAME = 'unidad_medida_exportacion'
+);
+SET @sql_unidad_exportacion = IF(
+    @unidad_exportacion_existe = 0,
+    'ALTER TABLE facturas_venta_detalle ADD COLUMN unidad_medida_exportacion SMALLINT UNSIGNED NULL',
+    'SELECT 1'
+);
+PREPARE unidad_exportacion_item FROM @sql_unidad_exportacion;
+EXECUTE unidad_exportacion_item;
+DEALLOCATE PREPARE unidad_exportacion_item;
+
+-- Catálogo de países de destino WSFEX para imprimir comprobantes sin consultar ARCA.
+-- Se completa al actualizar los catálogos de exportación desde el sistema.
+CREATE TABLE IF NOT EXISTS arca_paises_exportacion (
+    codigo SMALLINT UNSIGNED NOT NULL PRIMARY KEY,
+    descripcion VARCHAR(255) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

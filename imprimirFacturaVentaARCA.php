@@ -57,6 +57,11 @@ if (!is_array($emisor) || !is_array($receptor) || !is_array($detalle) || empty($
 $number = (int)$comprobante['numero_comprobante'];
 $footerText = $homologacion ? 'HOMOLOGACIÓN - SIN VALIDEZ FISCAL' : 'Comprobante autorizado por ARCA';
 
+$paisesExportacion = [];
+if (!empty($detalle['exportacion'])) {
+    $paisesExportacion = FacturacionExportacionARCA::obtenerPaises($pdo);
+}
+
 Database::disconnect();
 
 require_once __DIR__ . '/FacturaVentaARCAPDF.php';
@@ -80,7 +85,7 @@ $currencyLabel = $isDollar ? 'USD' : 'ARS';
 $voucherType = (int)$comprobante['tipo_comprobante'];
 $letra = (string)($detalle['letra'] ?? '');
 if ($letra === '') {
-    $letra = [1 => 'A', 6 => 'B', 11 => 'C'][$voucherType] ?? '';
+    $letra = [1 => 'A', 6 => 'B', 11 => 'C', 19 => 'E'][$voucherType] ?? '';
 }
 $voucherTitles = [
     1 => 'FACTURA', 6 => 'FACTURA', 11 => 'FACTURA',
@@ -156,6 +161,7 @@ try {
         'copias_multiples' => in_array($voucherType, [1, 6, 11], true),
         'pie' => $footerText,
         'qr_file' => $qrFile,
+        'paises_exportacion' => $paisesExportacion,
     ]);
     $pdfContent = $pdf->generar();
 } finally {
