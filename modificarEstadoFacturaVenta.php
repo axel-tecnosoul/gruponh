@@ -1,25 +1,32 @@
 <?php
-require("config.php");
-if (empty($_SESSION['user'])) {
-  header("Location: index.php");
-  die("Redirecting to index.php");
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/FacturacionARCA.php';
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    header('Allow: POST');
+    exit('Metodo no permitido.');
 }
-
-require 'database.php';
-
 $pdo = Database::connect();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-
-$sql = "UPDATE facturas_venta SET id_estado = ".$_POST["idEstado"]." WHERE id = ".$_POST["idPosicion"];
-$q = $pdo->prepare($sql);
-$q->execute();
-
-$idFactura = $_POST["idPosicion"];
-
-$sql = "INSERT INTO logs(`fecha_hora`, `id_usuario`, `detalle_accion`,`modulo`,link) VALUES (now(),?,'Modificacion de Estado Factura de Venta ID #$idFactura','Facturas de Venta','')";
-$q = $pdo->prepare($sql);
-$q->execute(array($_SESSION['user']['id']));
-
-Database::disconnect();
-
-?>
+try {
+    $idFactura = $_POST['idPosicion'] ?? null;
+    FacturacionARCA::prepararEdicionFacturaVenta($pdo, $idFactura);
+    $estado = $_POST['idEstado'] ?? null;
+    if (!is_scalar($estado) || !in_array((string)$estado, ['1', '2'], true)) {
+        throw new RuntimeException('La emision definitiva debe realizarse desde el formulario de factura.');
+    }
+    $consulta = $pdo->prepare('UPDATE facturas_venta SET id_estado = ? WHERE id = ?');
+    $consulta->execute([(int)$estado, (int)$idFactura]);
+    $consulta = $pdo->prepare("INSERT INTO logs (fecha_hora, id_usuario, detalle_accion, modulo, link) VALUES (NOW(), ?, ?, 'Facturas de Venta', '')");
+    $consulta->execute([$_SESSION['user']['id'], 'Modificacion de estado de factura de venta #' . (int)$idFactura]);
+    $pdo->commit();
+} catch (Throwable $error) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    http_response_code(403);
+    exit(escaparHtml($error->getMessage()));
+} finally {
+    Database::disconnect();
+}

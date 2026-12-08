@@ -34,7 +34,12 @@ class ConsultaFacturaSimulada extends PDOStatement
 
     public function fetchColumn(int $column = 0): mixed
     {
-        return array_values($this->filas[0])[$column] ?? false;
+        return array_values($this->filas[0] ?? [])[$column] ?? false;
+    }
+
+    public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+    {
+        return $this->filas[0] ?? false;
     }
 
     public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
@@ -56,6 +61,12 @@ class ConexionFacturaSimulada extends PDO
     {
         if (str_contains($query, 'COUNT(*)')) {
             return new ConsultaFacturaSimulada([['cantidad' => 1]]);
+        }
+        if (str_contains($query, 'FROM arca_puntos_venta p')) {
+            return new ConsultaFacturaSimulada([['emision_tipo' => '']]);
+        }
+        if (str_contains($query, 'FROM facturas_venta_retenciones')) {
+            return new ConsultaFacturaSimulada([]);
         }
         if (str_contains($query, 'FROM facturas_venta_detalle d')) {
             return new ConsultaFacturaSimulada([[
@@ -226,6 +237,7 @@ $cliente->servicio->respuestasPorMetodo = [
     'FEXGetPARAM_DST_pais' => ['FEXResultGet' => ['ClsFEXResponse_DST_pais' => [null, ['DST_Codigo' => '212', 'DST_Ds' => 'País de prueba'], null]]],
     'FEXGetPARAM_UMed' => ['FEXResultGet' => ['ClsFEXResponse_UMed' => ['Umed_Id' => 0, 'Umed_Ds' => 'Sin unidad']]],
     'FEXGetPARAM_Incoterms' => ['FEXResultGet' => ['ClsFEXResponse_Inc' => [null, ['Inc_Id' => 'FOB', 'Inc_Ds' => 'FOB'], null, ['Inc_Id' => 'FCA', 'Inc_Ds' => 'FCA'], null]]],
+    'FEXGetPARAM_DST_CUIT' => ['FEXResultGet' => ['ClsFEXResponse_DST_cuit' => [['DST_CUIT' => '50000000016', 'DST_Ds' => 'País de prueba']]]],
 ];
 set_error_handler(static function (int $tipo, string $mensaje, string $archivo, int $linea): bool {
     throw new ErrorException($mensaje, 0, $tipo, $archivo, $linea);

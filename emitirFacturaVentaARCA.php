@@ -10,6 +10,10 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Allow: POST');
     exit('Método no permitido.');
 }
+if (!tienePermiso(337) && !tienePermiso(339)) {
+    http_response_code(403);
+    exit('No tiene permiso para emitir facturas de venta.');
+}
 if (empty($_SESSION['csrf_factura_arca'])
     || !hash_equals($_SESSION['csrf_factura_arca'], (string)($_POST['csrf_token'] ?? ''))) {
     http_response_code(403);

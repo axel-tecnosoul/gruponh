@@ -1,17 +1,17 @@
 <?php
-require("config.php"); ?>
+require("config.php");
+require_once __DIR__ . '/FacturacionARCA.php';
+$pdo = Database::connect();
+$regimenes = $pdo->query('SELECT codigo, articulo, regimen, porcentaje, monto, signo_cpr, signo_vta, clase_impuesto_bejerman, tipo_regimen_bejerman, computo_venta_bejerman, habilitado_bejerman FROM regimenes_facturacion WHERE anulado = 0')->fetchAll(PDO::FETCH_ASSOC);
+foreach ($regimenes as &$regimen) {
+    $regimen['datos_bejerman'] = FacturacionARCA::datosBejermanRegimen($regimen);
+}
+unset($regimen);
+Database::disconnect(); ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
     <?php include('head_tables.php');?>
-    <style>
-      .truncate {
-        max-width:50px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-    </style>
   </head>
   <body>
     <!-- page-wrapper Start-->
@@ -36,58 +36,59 @@ require("config.php"); ?>
               <div class="col-sm-12">
                 <div class="card">
                   <div class="card-header">
-                    <h5><?php echo $ubicacion;
-                    /*if (!empty(tienePermiso(387))) { ?>
-                      <a href="nuevoRegimen.php"><img src="img/icon_alta.png" width="24" height="25" border="0" alt="Nuevo" title="Nuevo"></a>&nbsp;&nbsp;<?php
-                    }
-                    if (!empty(tienePermiso(388))) {?>
-                      <a href="#" id="link_modificar_material"><img src="img/icon_modificar.png" width="24" height="25" border="0" alt="Modificar" title="Modificar"></a>&nbsp;&nbsp;<?php
-                    }
-                    if (!empty(tienePermiso(389))) {?>
-                      <a href="#" id="link_eliminar_material"><img src="img/icon_baja.png" width="24" height="25" border="0" alt="Eliminar" title="Eliminar"></a>&nbsp;&nbsp;<?php
-                    }*/?>
-                    <a href="importRegimenes.php" title="Importar Excel"><img src="img/xls.png" width="24" height="25" border="0" alt="Importar Excel" title="Importar Excel"></a>
-                  </h5>
+                    <h5>
+                      <?=escaparHtml($ubicacion)?>
+                      <a href="importRegimenes.php" title="Importar Excel"><img src="img/xls.png" width="24" height="25" border="0" alt="Importar Excel" title="Importar Excel"></a>
+                    </h5>
                   </div>
                   <div class="card-body">
                     <div class="dt-ext table-responsive">
-                      <table class="display truncate" id="dataTables-example666">
+                      <table class="display" id="dataTables-example666">
                         <thead>
                           <tr>
-                            <th>ID</th>
                             <th>Código</th>
                             <th>Artículo</th>
                             <th>Regimen</th>
                             <th>Porcentaje</th>
                             <th>Monto</th>
+                            <th>Clase de impuesto</th>
+                            <th>Tipo de régimen</th>
+                            <th>Cómputo en ventas</th>
+                            <th>Habilitado en Bejerman</th>
+                            <th>Signo en compras</th>
+                            <th>Signo en ventas</th>
                           </tr>
                         </thead>
                         <tbody><?php
-                          include 'database.php';
-                          $pdo = Database::connect();
-                          $sql = " SELECT id, codigo, articulo, regimen, porcentaje, monto FROM regimenes_facturacion WHERE anulado = 0 ";
-                          foreach ($pdo->query($sql) as $row) {?>
+                          foreach ($regimenes as $row) { ?>
                             <tr>
-                              <td><?=$row["id"]; ?></td>
-                              <td><?=$row["codigo"]; ?></td>
-                              <td><?=$row["articulo"]; ?></td>
-                              <td><?=$row["regimen"]; ?></td>
-                              <td><?=number_format($row["porcentaje"],1) . '%'; ?></td>
-                              <td><?=number_format($row["monto"],2); ?></td>
-                            </tr>
-
-                            <?php
-                          }
-                          Database::disconnect();?>
+                              <td><?=escaparHtml((string)$row['codigo'])?></td>
+                              <td><?=escaparHtml((string)$row['articulo'])?></td>
+                              <td><?=escaparHtml($row['regimen'])?></td>
+                              <td><?=number_format((float)$row['porcentaje'], 2, ',', '.')?>%</td>
+                              <td><?=number_format((float)$row['monto'], 2, ',', '.')?></td>
+                              <td><?=escaparHtml($row['datos_bejerman']['Clase de impuesto'])?></td>
+                              <td><?=escaparHtml($row['datos_bejerman']['Tipo de régimen'])?></td>
+                              <td><?=escaparHtml($row['datos_bejerman']['Cómputo en ventas'])?></td>
+                              <td><?=escaparHtml($row['datos_bejerman']['Habilitado en Bejerman'])?></td>
+                              <td><?=escaparHtml($row['datos_bejerman']['Signo en compras'])?></td>
+                              <td><?=escaparHtml($row['datos_bejerman']['Signo en ventas'])?></td>
+                            </tr><?php
+                          } ?>
                         </tbody>
 						            <tfoot>
                           <tr>
-                            <th>ID</th>
                             <th>Código</th>
                             <th>Artículo</th>
                             <th>Regimen</th>
                             <th>Porcentaje</th>
                             <th>Monto</th>
+                            <th>Clase de impuesto</th>
+                            <th>Tipo de régimen</th>
+                            <th>Cómputo en ventas</th>
+                            <th>Habilitado en Bejerman</th>
+                            <th>Signo en compras</th>
+                            <th>Signo en ventas</th>
                           </tr>
                         </tfoot>
                       </table>
@@ -105,27 +106,11 @@ require("config.php"); ?>
         <?php include("footer.php"); ?>
       </div>
     </div>
-    <div class="modal fade modal-confirmacion-tabla" id="modalEliminar" data-ruta-confirmacion="eliminarRegimen.php" tabindex="-1" role="dialog" aria-labelledby="modalEliminarLabel" aria-hidden="true">
-      <div class="modal-dialog" role="document">
-        <div class="modal-content">
-          <div class="modal-header">
-            <h5 class="modal-title" id="modalEliminarLabel">Confirmación</h5>
-            <button class="close" type="button" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">×</span></button>
-          </div>
-          <div class="modal-body">¿Está seguro que desea eliminar el regimen?</div>
-          <div class="modal-footer">
-            <a class="btn btn-primary confirmar-accion">Eliminar</a>
-            <button class="btn btn-light" type="button" data-dismiss="modal">Volver</button>
-          </div>
-        </div>
-      </div>
-    </div>
     <!-- latest jquery-->
     <script src="assets/js/jquery-3.2.1.min.js"></script>
     <!-- Bootstrap js-->
     <script src="assets/js/bootstrap/popper.min.js"></script>
     <script src="assets/js/bootstrap/bootstrap.js"></script>
-    <script src="assets/js/confirmaciones-tablas.js"></script>
     <!-- feather icon js-->
     <script src="assets/js/icons/feather-icon/feather.min.js"></script>
     <script src="assets/js/icons/feather-icon/feather-icon.js"></script>
@@ -206,51 +191,7 @@ require("config.php"); ?>
         });
 		  });
 		
-	    $("#link_modificar_material").on("click",function(){
-        let l=document.location.href;
-        if(this.href==l || this.href==l+"#"){
-          alert("Por favor seleccione un regimen para modificar")
-        }
-      })
-	  
-	    $("#link_eliminar_material").on("click",function(){
-        /*let l=document.location.href;
-        if(this.href==l || this.href==l+"#"){*/
-        let target=this.dataset.target;
-        if(target==undefined || target=="#"){
-          alert("Por favor seleccione un regimen para eliminar")
-        }
-      })
-
-      //$('#dataTables-example666').find("tbody tr td").not(":last-child").on( 'click', function () {
-      $(document).on("click","#dataTables-example666 tbody tr td", function(){
-        var t=$(this).parent();
-        //t.parent().find("tr").removeClass("selected");
-
-        let id_material=t.find("td:first-child").html();
-        if(t.hasClass('selected')){
-          deselectRow(t);
-          $("#link_modificar_material").attr("href","#");
-          $("#link_eliminar_material").attr("data-target","#");
-        }else{
-          table.rows().nodes().each( function (rowNode, index) {
-            $(rowNode).removeClass("selected");
-          });
-          selectRow(t);
-          $("#link_modificar_material").attr("href","modificarRegimen.php?id="+id_material);
-		      $("#link_eliminar_material").attr("data-toggle","modal");
-		      prepararConfirmacion("#link_eliminar_material", "#modalEliminar", "eliminarRegimen.php?id=" + id_material, t);
-        }
-      });
-	  } );
-	
-	  function selectRow(t){
-      t.addClass('selected');
-    }
-    function deselectRow(t){
-      t.removeClass('selected');
-    }
-    
+    });
     </script>
     <script src="https://cdn.datatables.net/plug-ins/1.10.15/i18n/Spanish.json"></script>
     <!-- Plugin used-->

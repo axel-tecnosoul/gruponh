@@ -88,10 +88,10 @@ if ($letra === '') {
     $letra = [1 => 'A', 6 => 'B', 11 => 'C', 19 => 'E'][$voucherType] ?? '';
 }
 $voucherTitles = [
-    1 => 'FACTURA', 6 => 'FACTURA', 11 => 'FACTURA',
+    1 => 'FACTURA', 6 => 'FACTURA', 11 => 'FACTURA', 51 => 'FACTURA',
     19 => 'FACTURA DE EXPORTACIÓN',
-    2 => 'NOTA DE DÉBITO', 7 => 'NOTA DE DÉBITO', 12 => 'NOTA DE DÉBITO', 20 => 'NOTA DE DÉBITO',
-    3 => 'NOTA DE CRÉDITO', 8 => 'NOTA DE CRÉDITO', 13 => 'NOTA DE CRÉDITO', 21 => 'NOTA DE CRÉDITO',
+    2 => 'NOTA DE DÉBITO', 7 => 'NOTA DE DÉBITO', 12 => 'NOTA DE DÉBITO', 20 => 'NOTA DE DÉBITO', 52 => 'NOTA DE DÉBITO',
+    3 => 'NOTA DE CRÉDITO', 8 => 'NOTA DE CRÉDITO', 13 => 'NOTA DE CRÉDITO', 21 => 'NOTA DE CRÉDITO', 53 => 'NOTA DE CRÉDITO',
     201 => 'FACTURA DE CRÉDITO ELECTRÓNICA MiPyME',
     206 => 'FACTURA DE CRÉDITO ELECTRÓNICA MiPyME',
     211 => 'FACTURA DE CRÉDITO ELECTRÓNICA MiPyME',

@@ -16,18 +16,35 @@ if ($csrfToken === '') {
 $editMode = false;
 $editId = null;
 $claveOperacion = $_POST['clave_operacion'] ?? bin2hex(random_bytes(16));
-if (!empty($_GET['id'])) {
-  $editId = (int)$_GET['id'];
-  $editMode = true;
-} elseif (!empty($_POST['id_factura'])) {
-  // Compatibilidad con formularios enviados antes de que el id quedara en la URL.
-  $editId = (int)$_POST['id_factura'];
+$idRecibido = $_GET['id'] ?? $_POST['id_factura'] ?? null;
+if ($idRecibido !== null && $idRecibido !== '') {
+  $editId = filter_var($idRecibido, FILTER_VALIDATE_INT);
+  if ($editId === false || $editId < 1) {
+    http_response_code(400);
+    exit('La factura seleccionada no es válida.');
+  }
   $editMode = true;
 }
 
+$permisoFormulario = 337;
+if ($editMode) {
+  $permisoFormulario = 339;
+}
+if (!tienePermiso($permisoFormulario)) {
+  http_response_code(403);
+  exit('No tiene permiso para acceder a este formulario de factura.');
+}
+
 if (!empty($_POST)) {
-  if (!empty($_POST['btn_definitivo'])
-      && !hash_equals($csrfToken, (string)($_POST['csrf_token'] ?? ''))) {
+  $permisoFactura = 337;
+  if ($editMode) {
+    $permisoFactura = 339;
+  }
+  if (!tienePermiso($permisoFactura)) {
+    http_response_code(403);
+    exit('No tiene permiso para guardar esta factura.');
+  }
+  if (!is_string($_POST['csrf_token'] ?? null) || !hash_equals($csrfToken, $_POST['csrf_token'])) {
     http_response_code(403);
     exit('La sesión de emisión expiró. Vuelva a abrir la factura e intente nuevamente.');
   }
@@ -37,7 +54,21 @@ if (!empty($_POST)) {
   $pdo->beginTransaction();
 
   try {
+    $idPost = filter_var($_POST['id_factura'] ?? null, FILTER_VALIDATE_INT);
+    if ($editMode && $idPost !== $editId) {
+      throw new RuntimeException('La factura enviada no coincide con el formulario abierto.');
+    }
+    foreach (['detalles_json', 'retenciones_json'] as $campoJson) {
+      if (!is_string($_POST[$campoJson] ?? null)) {
+        throw new RuntimeException('El detalle o las percepciones de la factura no tienen un formato válido.');
+      }
+      $datosJson = json_decode($_POST[$campoJson], true, 512, JSON_THROW_ON_ERROR);
+      if (!is_array($datosJson) || !array_is_list($datosJson)) {
+        throw new RuntimeException('El detalle y las percepciones deben ser listas de renglones.');
+      }
+    }
     $idEstado = !empty($_POST['btn_definitivo']) ? 3 : 2;
+    $datosServicioFactura = FacturacionARCA::datosServicioFactura($_POST);
 
     $qMoneda = $pdo->prepare('SELECT moneda FROM monedas WHERE id = ?');
     $qMoneda->execute([(int)($_POST['id_moneda'] ?? 0)]);
@@ -118,6 +149,21 @@ if (!empty($_POST)) {
       $exportacionRecibida = $_POST['exportacion'] ?? [];
       if (!is_array($exportacionRecibida)) {
         throw new RuntimeException('Los datos de exportación no son válidos.');
+      }
+      if (!empty($disenoFacturaVentaAlternativo)) {
+        $idClienteExportacion = $_POST['id_cuenta_destino'] ?? null;
+        if ((!is_string($idClienteExportacion) && !is_int($idClienteExportacion))
+            || !filter_var($idClienteExportacion, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+          throw new RuntimeException('Seleccione un cliente válido para la factura de exportación.');
+        }
+        $consultaIdentificacion = $pdo->prepare('SELECT cuit FROM cuentas WHERE id = ? AND activo = 1 AND anulado = 0');
+        $consultaIdentificacion->execute([(int)$idClienteExportacion]);
+        $cuentaExportacion = $consultaIdentificacion->fetch(PDO::FETCH_ASSOC);
+        if (!$cuentaExportacion) {
+          throw new RuntimeException('El cliente de la factura de exportación no está disponible.');
+        }
+        // En la alternativa, la identificación se toma de la cuenta y no del formulario.
+        $exportacionRecibida['id_impositivo'] = FacturacionExportacionARCA::identificacionFiscalDesdeCuenta($cuentaExportacion);
       }
       $datosExportacion = FacturacionExportacionARCA::validarDatos($exportacionRecibida, false);
     }
@@ -221,14 +267,7 @@ if (!empty($_POST)) {
     if ($isEditing) {
       $idFactura = (int)$_POST['id_factura'];
 
-      $qCheckEstado = $pdo->prepare("SELECT id_estado, pagada, exportada FROM facturas_venta WHERE id = ?");
-      $qCheckEstado->execute([$idFactura]);
-      $estadoRow = $qCheckEstado->fetch(PDO::FETCH_ASSOC);
-      if (!$estadoRow) throw new Exception("Factura no encontrada.");
-      if ($estadoRow['id_estado'] == 3 || $estadoRow['pagada'] == 1 || $estadoRow['exportada'] == 1) {
-        $motivo = $estadoRow['pagada'] == 1 ? 'pagada' : ($estadoRow['exportada'] == 1 ? 'exportada' : 'definitiva');
-        throw new Exception("Esta factura ya fue " . $motivo . " y no puede editarse.");
-      }
+      FacturacionARCA::exigirFacturaEditable($pdo, $idFactura);
 
       $idCondicionPago = (int)$_POST['id_condicion_pago'];
       $idProyecto      = !empty($_POST['id_proyecto'])       ? intval($_POST['id_proyecto'])       : null;
@@ -306,6 +345,17 @@ if (!empty($_POST)) {
     }
 
     $pdo->prepare('DELETE FROM facturas_venta_condiciones_pago WHERE id_factura_venta = ?')->execute([$idFactura]);
+    $qServicioFactura = $pdo->prepare(
+      'UPDATE facturas_venta SET concepto_arca = ?, fecha_servicio_desde = ?, fecha_servicio_hasta = ?, fecha_vencimiento_pago = ? WHERE id = ?'
+    );
+    $qServicioFactura->execute([
+      $datosServicioFactura['concepto_arca'],
+      $datosServicioFactura['fecha_servicio_desde'],
+      $datosServicioFactura['fecha_servicio_hasta'],
+      $datosServicioFactura['fecha_vencimiento_pago'],
+      $idFactura,
+    ]);
+
     $qCondicionFactura = $pdo->prepare('INSERT INTO facturas_venta_condiciones_pago (id_factura_venta, id_forma_pago) VALUES (?, ?)');
     foreach ($conditionIds as $conditionId) {
       $qCondicionFactura->execute([$idFactura, $conditionId]);
@@ -328,9 +378,8 @@ if (!empty($_POST)) {
     if ($condicionReceptor === false) {
       throw new RuntimeException('Seleccione un cliente válido para la factura.');
     }
-    $receptorExento = (int)$condicionReceptor === 5;
     $esFacturaSinIva = in_array(letraComprobanteDesdeTipo((string)$tipoRow['descripcion'], $codigoTipoArca), ['C', 'E'], true);
-    $detalles = !empty($_POST['detalles_json']) ? json_decode($_POST['detalles_json'], true) : [];
+    $detalles = json_decode($_POST['detalles_json'], true, 512, JSON_THROW_ON_ERROR);
 
     if (is_array($detalles)) {
       $qUnidadExportacion = null;
@@ -362,6 +411,16 @@ if (!empty($_POST)) {
       foreach ($detalles as $det) {
         if (!is_array($det)) {
           throw new RuntimeException('Uno de los ítems de la factura no es válido.');
+        }
+        foreach (['id_concepto', 'cantidad', 'precio', 'porcentaje_descuento', 'descripcion', 'ncm'] as $campoDetalle) {
+          if (isset($det[$campoDetalle]) && !is_scalar($det[$campoDetalle])) {
+            throw new RuntimeException('Uno de los datos del ítem no tiene un formato válido.');
+          }
+        }
+        foreach (['imputaciones', 'imputaciones_data'] as $campoImputacion) {
+          if (isset($det[$campoImputacion]) && !is_array($det[$campoImputacion])) {
+            throw new RuntimeException('Las imputaciones del ítem no tienen un formato válido.');
+          }
         }
         $unidadExportacion = null;
         if ($esExportacion) {
@@ -430,7 +489,7 @@ if (!empty($_POST)) {
         }
         $qTasa->execute([intval($det['id_concepto'])]);
         $tasaIva = (float)$qTasa->fetchColumn();
-        if ($receptorExento || $esFacturaSinIva) {
+        if ($esFacturaSinIva) {
           $tasaIva = 0;
         }
         if ($tasaIva > 0) {
@@ -456,19 +515,26 @@ if (!empty($_POST)) {
 
     // Retenciones
     $totalOtros = 0;
-    $retenciones = !empty($_POST['retenciones_json']) ? json_decode($_POST['retenciones_json'], true) : [];
+    $retenciones = json_decode($_POST['retenciones_json'], true, 512, JSON_THROW_ON_ERROR);
 
     if (is_array($retenciones)) {
       if ($esExportacion && $retenciones) {
         throw new RuntimeException('Las percepciones locales no corresponden a la factura de exportación. Quite esos conceptos.');
       }
-      $qRegimenData = $pdo->prepare("SELECT regimen, codigo, articulo, signo_vta FROM regimenes_facturacion WHERE id = ?");
       $qRet = $pdo->prepare("INSERT INTO facturas_venta_retenciones
                                      (id_factura_venta, regimen_text, codigo, articulo, monto, porcentaje, base_imponible) VALUES (?,?,?,?,?,?,?)");
       foreach ($retenciones as $ret) {
-        $idRegimen = intval($ret['id_regimen']);
-        $qRegimenData->execute([$idRegimen]);
-        $regData = $qRegimenData->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($ret)) {
+          throw new RuntimeException('Uno de los regímenes de la factura no es válido.');
+        }
+        foreach (['id_regimen', 'monto', 'porcentaje', 'base'] as $campoRegimen) {
+          if (isset($ret[$campoRegimen]) && !is_scalar($ret[$campoRegimen])) {
+            throw new RuntimeException('Uno de los datos del régimen no tiene un formato válido.');
+          }
+        }
+        $regData = FacturacionARCA::configurarRegimenDesdeFactura(
+          $pdo, $ret['id_regimen'] ?? null, $ret['codigo_tributo_arca'] ?? null, $ret['huella_clasificacion'] ?? null
+        );
         $monto = floatval($ret['monto']);
         $porcentaje = floatval($ret['porcentaje'] ?? 0);
         $base = floatval($ret['base'] ?? 0);
@@ -480,11 +546,7 @@ if (!empty($_POST)) {
         $qRet->execute([$idFactura, $regData['regimen'] ?? null, $regData['codigo'] ?? null, $regData['articulo'] ?? null, $monto, $porcentaje, $base]);
         $totalOtros += $monto;
 
-        // Actualiza el % en el régimen para que la próxima factura ya traiga el último valor
-        if ($idRegimen > 0 && $porcentaje > 0) {
-          $qUpdPorc = $pdo->prepare("UPDATE regimenes_facturacion SET porcentaje = ? WHERE id = ?");
-          $qUpdPorc->execute([$porcentaje, $idRegimen]);
-        }
+        // La tasa de esta operación no modifica el catálogo importado de Bejerman.
       }
     }
 
@@ -503,7 +565,7 @@ if (!empty($_POST)) {
       $leyendaImpositiva = 'A los fines impositivos Importe Neto $ '
         . $dineroLeyenda(($gravado + $noGravado) * $cotizacionLeyenda)
         . ', IVA $ ' . $dineroLeyenda($iva * $cotizacionLeyenda)
-        . ' y el Total $ ' . $dineroLeyenda(($gravado + $noGravado + $iva) * $cotizacionLeyenda) . '.';
+        . ' y el Total $ ' . $dineroLeyenda(($gravado + $noGravado + $iva + $totalOtros) * $cotizacionLeyenda) . '.';
     }
     $pdo->prepare('UPDATE facturas_venta SET leyenda_impositiva = ? WHERE id = ?')->execute([$leyendaImpositiva, $idFactura]);
 
@@ -536,6 +598,7 @@ if (!empty($_POST)) {
     $ql->execute([$_SESSION['user']['id'], $logMsg]);
 
     $pdo->commit();
+    $_SESSION['facturacion_puntos_preferidos'][(int)$idEmpresaVal] = (int)$puntoVenta;
     Database::disconnect();
 
     if ($emitirEnARCA) {
@@ -584,8 +647,14 @@ $idMoneda = 0;
 $detallesPost = null;
 $retencionesPost = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-  $detallesDecodificados = json_decode((string)($_POST['detalles_json'] ?? '[]'), true);
-  $retencionesDecodificadas = json_decode((string)($_POST['retenciones_json'] ?? '[]'), true);
+  $detallesDecodificados = [];
+  $retencionesDecodificadas = [];
+  if (is_string($_POST['detalles_json'] ?? null)) {
+    $detallesDecodificados = json_decode($_POST['detalles_json'], true);
+  }
+  if (is_string($_POST['retenciones_json'] ?? null)) {
+    $retencionesDecodificadas = json_decode($_POST['retenciones_json'], true);
+  }
   $detallesPost = is_array($detallesDecodificados) ? $detallesDecodificados : [];
   $retencionesPost = is_array($retencionesDecodificadas) ? $retencionesDecodificadas : [];
   $certIds = array_values(array_unique(array_filter(array_map('intval', (array)($_POST['certificados'] ?? [])), static fn($id) => $id > 0)));
@@ -598,6 +667,12 @@ if ($editMode && $editId) {
   $q = $pdo->prepare("SELECT * FROM facturas_venta WHERE id = ?");
   $q->execute([$editId]);
   $facturaData = $q->fetch(PDO::FETCH_ASSOC);
+
+  if (!$facturaData) {
+    Database::disconnect();
+    http_response_code(404);
+    exit('La factura seleccionada ya no existe.');
+  }
 
   if (!empty($facturaData['id_estado']) && ($facturaData['id_estado'] == 3 || $facturaData['pagada'] == 1 || $facturaData['exportada'] == 1)) {
     $msg = $facturaData['pagada'] == 1 ? 'pagada' : ($facturaData['exportada'] == 1 ? 'exportada' : 'definitiva');
@@ -726,14 +801,14 @@ if ($editMode && $editId) {
     }
 
     $qRet = $pdo->prepare("SELECT r.*,
-                             (SELECT rf.id FROM regimenes_facturacion rf WHERE rf.regimen = r.regimen_text AND rf.anulado = 0 ORDER BY rf.id LIMIT 1) AS id_regimen
+                             (SELECT rf.id FROM regimenes_facturacion rf WHERE rf.codigo = r.codigo AND COALESCE(rf.articulo, '') = COALESCE(r.articulo, '') AND rf.anulado = 0 ORDER BY rf.id LIMIT 1) AS id_regimen
                              FROM facturas_venta_retenciones r
                              WHERE r.id_factura_venta = ?");
     $qRet->execute([$editId]);
     while ($row = $qRet->fetch(PDO::FETCH_ASSOC)) {
       $porc = (float)$row['porcentaje'];
       $retencionesExistentes[] = [
-        'id_regimen' => $row['id_regimen'] ?? $row['id'],
+        'id_regimen' => $row['id_regimen'],
         'regimen_text' => $row['regimen_text'],
         'monto' => (float)$row['monto'],
         'porcentaje' => $porc,

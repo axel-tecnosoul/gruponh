@@ -59,6 +59,17 @@ var CotizacionDolar = (function () {
         return fecha.getFullYear() + '-' + pad(fecha.getMonth() + 1) + '-' + pad(fecha.getDate());
     }
 
+    function formatearFechaCotizacion(fecha) {
+        if (typeof fecha !== 'string') {
+            return '';
+        }
+        var partes = /^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/.exec(fecha);
+        if (!partes) {
+            return '';
+        }
+        return partes[3] + '-' + partes[2] + '-' + partes[1];
+    }
+
     function fechasHaciaAtras(base, dias) {
         var out = [];
         for (var i = 1; i <= dias; i++) {
@@ -172,13 +183,13 @@ var CotizacionDolar = (function () {
                         if (typeof d.cotizacion === 'number') {
                             info.html(
                                 'Cotización BCRA: <strong>$' + formatear(d.cotizacion, 2) + '</strong>' +
-                                ' | Fecha: <strong>' + d.fecha + '</strong>'
+                                ' | Fecha: <strong>' + formatearFechaCotizacion(d.fecha) + '</strong>'
                             );
                         } else {
                             info.html(
                                 'Compra: <strong>$' + (formatear(d.compra, 2) || '-') + '</strong>' +
                                 ' | Venta: <strong>$' + formatear(d.venta, 2) + '</strong>' +
-                                ' | Fecha: <strong>' + d.fecha + '</strong>'
+                                ' | Fecha: <strong>' + formatearFechaCotizacion(d.fecha) + '</strong>'
                             );
                         }
                         if (escribir) {

@@ -6,6 +6,7 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/FacturacionARCA.php';
 
     $id = null;
     if (!empty($_GET['id'])) {
@@ -17,6 +18,8 @@
     }
     
     if (!empty($_POST)) {
+        $tipoDocumentoArca = FacturacionARCA::validarTipoDocumento($_POST['tipo_documento_arca'] ?? null);
+
         
         // insert data
         $pdo = Database::connect();
@@ -53,6 +56,10 @@
         $q = $pdo->prepare($sql);
         $q->execute([$tiposCuenta[0],$_POST['nombre'],$_POST['razon_social'],$_POST['cuit'],$_POST['contacto'],$_POST['email'],$_POST['telefono'],$_POST['id_puesto'],$_POST['codigo_postal'],$_POST['id_pais'],$_POST['id_provincia'],$_POST['id_localidad'],$_POST['observaciones'],$_POST['es_recurso'],$_POST['cuenta_gestion'],$_POST['codigo_externo'],$_POST['id_condicion_iva'],$_POST['direccion'],$_POST['id_usuario'],$_POST['activo'],$_GET['id']]);
 
+
+        $guardarDocumento = $pdo->prepare('UPDATE cuentas SET tipo_documento_arca = ? WHERE id = ?');
+        $guardarDocumento->execute([$tipoDocumentoArca, $id]);
+
         // Se sincronizan todos los tipos seleccionados en la tabla de relación
         $pdo->prepare("DELETE FROM cuentas_x_tipos_cuenta WHERE id_cuenta = ?")->execute([$id]);
         $qTipo = $pdo->prepare("INSERT IGNORE INTO cuentas_x_tipos_cuenta (id_cuenta, id_tipo_cuenta) VALUES (?,?)");
@@ -77,7 +84,7 @@
     } else {
         $pdo = Database::connect();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $sql = "SELECT `id`, `id_tipo_cuenta`, `nombre`, `razon_social`, `cuit`, `contacto`, `email`, `telefono`, `id_puesto`, `codigo_postal`, `id_pais`, `id_provincia`, `id_localidad`, `observaciones`, `activo`, `es_recurso`, `anulado`, `cuenta_gestion`, `codigo_externo`, `id_condicion_iva`, `direccion`, `id_usuario` FROM `cuentas` WHERE id = ? ";
+        $sql = "SELECT `id`, `id_tipo_cuenta`, `nombre`, `razon_social`, `cuit`, `tipo_documento_arca`, `contacto`, `email`, `telefono`, `id_puesto`, `codigo_postal`, `id_pais`, `id_provincia`, `id_localidad`, `observaciones`, `activo`, `es_recurso`, `anulado`, `cuenta_gestion`, `codigo_externo`, `id_condicion_iva`, `direccion`, `id_usuario` FROM `cuentas` WHERE id = ? ";
         $q = $pdo->prepare($sql);
         $q->execute([$id]);
         $data = $q->fetch(PDO::FETCH_ASSOC);
@@ -172,6 +179,19 @@
 							<label class="col-sm-3 col-form-label" for="cuit">CUIT / CUIL / Identificación fiscal(*)</label>
 							<div class="col-sm-9"><input id="cuit" name="cuit" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['cuit'])?>"></div>
 							</div>
+                          <div class="form-group row">
+                            <label class="col-sm-3 col-form-label" for="tipo_documento_arca">Tipo de documento para ARCA</label>
+                            <div class="col-sm-9">
+                              <select id="tipo_documento_arca" name="tipo_documento_arca" class="form-control">
+                                <option value="">Automático según la identificación</option><?php
+                                foreach (FacturacionARCA::documentosReceptorArca() as $codigoDocumento => $nombreDocumento) { ?>
+                                  <option value="<?=$codigoDocumento?>"<?php
+                                    if ((string)($_POST['tipo_documento_arca'] ?? $data['tipo_documento_arca'] ?? '') === (string)$codigoDocumento) { ?> selected<?php
+                                    } ?>><?=escaparHtml($nombreDocumento)?></option><?php
+                                } ?>
+                              </select>
+                            </div>
+                          </div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Contacto</label>
 							<div class="col-sm-9"><input name="contacto" type="text" maxlength="99" class="form-control" value="<?php echo $data['contacto']; ?>"></div>

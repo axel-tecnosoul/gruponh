@@ -7,6 +7,17 @@ require_once __DIR__ . '/FacturacionExportacionARCA.php';
 final class FacturacionARCA
 {
     private const SDK_DIR = __DIR__ . '/vendor/afip';
+    private const CONDICIONES_IVA_LOCALES = [1 => 1, 3 => 5, 5 => 4, 6 => 6, 7 => 7];
+    private const FAMILIAS_COMPROBANTE = [
+        1 => ['letra' => 'A', 'debito' => 2, 'credito' => 3, 'nombre' => 'A'],
+        6 => ['letra' => 'B', 'debito' => 7, 'credito' => 8, 'nombre' => 'B'],
+        11 => ['letra' => 'C', 'debito' => 12, 'credito' => 13, 'nombre' => 'C'],
+        19 => ['letra' => 'E', 'debito' => 20, 'credito' => 21, 'nombre' => 'E'],
+        51 => ['letra' => 'A', 'debito' => 52, 'credito' => 53, 'nombre' => 'A con leyenda Operación sujeta a retención'],
+        201 => ['letra' => 'A', 'debito' => 202, 'credito' => 203, 'nombre' => 'de Crédito Electrónica MiPyME A'],
+        206 => ['letra' => 'B', 'debito' => 207, 'credito' => 208, 'nombre' => 'de Crédito Electrónica MiPyME B'],
+        211 => ['letra' => 'C', 'debito' => 212, 'credito' => 213, 'nombre' => 'de Crédito Electrónica MiPyME C'],
+    ];
     private const ALIQUOT_CODES = [
         [0.0, 3],
         [2.5, 9],
@@ -18,12 +29,374 @@ final class FacturacionARCA
 
     public static function habilitada(): bool
     {
-        return getenv('FACTURACION_ARCA_HABILITADA') === '1';
+        return obtenerVariableEntorno('FACTURACION_ARCA_HABILITADA') === '1';
+    }
+
+    public static function mensajeErrorAccesoArca(Throwable $error): string
+    {
+        $detalle = $error->getMessage();
+        if (stripos($detalle, 'alreadyAuthenticated') !== false || stripos($detalle, 'ya posee un TA') !== false) {
+            $espera = 'unos minutos';
+            if (self::homologacion() === 1) {
+                $espera = 'aproximadamente 10 minutos';
+            } else {
+                $espera = 'aproximadamente 2 minutos';
+            }
+            return 'ARCA informa que el certificado ya tiene una autorización vigente, pero no se pudo reutilizar para verificar el acceso. '
+                . 'Puede guardar la factura temporalmente; la emisión permanece bloqueada. Espere ' . $espera
+                . ' y pulse «Volver a verificar». Si el problema persiste, contacte al soporte.';
+        }
+        return $detalle . ' Puede guardar la factura temporalmente. Revise el dato o la autorización indicados y vuelva a verificar el acceso. '
+            . 'Si el problema persiste, informe este mensaje al soporte.';
+    }
+
+    public static function tratamientosTributoArca(): array
+    {
+        return [
+            0 => 'No integra los tributos de la factura',
+            1 => 'Impuesto nacional',
+            2 => 'Impuesto provincial',
+            3 => 'Impuesto municipal',
+            4 => 'Impuesto interno',
+            13 => 'Percepción de IVA a sujeto no categorizado',
+            99 => 'Otro tributo',
+        ];
+    }
+
+    public static function datosBejermanRegimen(array $regimen): array
+    {
+        $campos = [
+            'clase_impuesto_bejerman' => ['Clase de impuesto', [1 => 'IVA', 2 => 'Ganancias', 3 => 'Ingresos Brutos', 4 => 'Municipales', 5 => 'Otros']],
+            'tipo_regimen_bejerman' => ['Tipo de régimen', [1 => 'Retención', 2 => 'Percepción']],
+            'computo_venta_bejerman' => ['Cómputo en ventas', [1 => 'A favor del contribuyente', 2 => 'A favor del fisco']],
+            'habilitado_bejerman' => ['Habilitado en Bejerman', [0 => 'No', 1 => 'Sí']],
+            'signo_cpr' => ['Signo en compras', [1 => 'Suma', 2 => 'Resta']],
+            'signo_vta' => ['Signo en ventas', [1 => 'Suma', 2 => 'Resta']],
+        ];
+        $datos = [];
+        foreach ($campos as $campo => [$etiqueta, $opciones]) {
+            $descripcion = 'Sin importar';
+            if (isset($regimen[$campo])) {
+                $codigo = (int)$regimen[$campo];
+                $descripcion = $opciones[$codigo] ?? 'Sin interpretar';
+            }
+            $datos[$etiqueta] = $descripcion;
+        }
+        return $datos;
+    }
+
+    public static function sugerirTratamientoTributoArca(array $regimen): ?int
+    {
+        // La equivalencia orienta la revisión; solo el usuario confirma el tratamiento.
+        if (!isset($regimen['tipo_regimen_bejerman'])) {
+            return null;
+        }
+        $tipo = (int)$regimen['tipo_regimen_bejerman'];
+        if ($tipo === 1) {
+            return 0;
+        }
+        if ($tipo !== 2 || !isset($regimen['computo_venta_bejerman'])) {
+            return null;
+        }
+        $computo = (int)$regimen['computo_venta_bejerman'];
+        if ($computo === 1) {
+            return 0;
+        }
+        if ($computo !== 2) {
+            return null;
+        }
+        $equivalencias = [1 => 1, 2 => 1, 3 => 2, 4 => 3];
+        return $equivalencias[(int)($regimen['clase_impuesto_bejerman'] ?? 0)] ?? null;
+    }
+
+    public static function huellaClasificacionRegimen(array $regimen): string
+    {
+        $clasificacion = [];
+        foreach (['clase_impuesto_bejerman', 'tipo_regimen_bejerman', 'computo_venta_bejerman'] as $campo) {
+            $clasificacion[$campo] = null;
+            if (isset($regimen[$campo])) {
+                $clasificacion[$campo] = (int)$regimen[$campo];
+            }
+        }
+        return hash('sha256', json_encode($clasificacion, JSON_THROW_ON_ERROR));
+    }
+
+    public static function tratamientoRegimenTrasImportacion(array $anterior, array $importado): ?int
+    {
+        if (self::huellaClasificacionRegimen($anterior) !== self::huellaClasificacionRegimen($importado)) {
+            return null;
+        }
+        if (!isset($anterior['codigo_tributo_arca'])) {
+            return null;
+        }
+        return (int)$anterior['codigo_tributo_arca'];
+    }
+
+    public static function datosFormularioRegimenes(array $regimenes): array
+    {
+        $datos = [];
+        foreach ($regimenes as $regimen) {
+            $datos[(int)$regimen['id']] = [
+                'codigo' => $regimen['codigo_tributo_arca'] ?? null,
+                'sugerido' => self::sugerirTratamientoTributoArca($regimen),
+                'huella' => self::huellaClasificacionRegimen($regimen),
+            ];
+        }
+        return $datos;
+    }
+
+    public static function configurarRegimenDesdeFactura(PDO $pdo, $idRegimen, $codigo, $huella): array
+    {
+        if ((!is_string($idRegimen) && !is_int($idRegimen)) || !filter_var($idRegimen, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+            throw new RuntimeException('Seleccione un régimen válido.');
+        }
+        if (!$pdo->inTransaction()) {
+            throw new RuntimeException('La configuración del régimen debe guardarse junto con la factura.');
+        }
+        $consulta = $pdo->prepare('SELECT * FROM regimenes_facturacion WHERE id = ? FOR UPDATE');
+        $consulta->execute([(int)$idRegimen]);
+        $regimen = $consulta->fetch(PDO::FETCH_ASSOC);
+        if (!$regimen || !empty($regimen['anulado'])
+            || (isset($regimen['habilitado_bejerman']) && (int)$regimen['habilitado_bejerman'] !== 1)) {
+            throw new RuntimeException('El régimen seleccionado ya no está disponible.');
+        }
+        if (($codigo !== null && !is_string($codigo) && !is_int($codigo)) || ($huella !== null && !is_string($huella))) {
+            throw new RuntimeException('El tipo de tributo ARCA no tiene un formato válido.');
+        }
+        if ($codigo !== null && $codigo !== ''
+            && (!ctype_digit((string)$codigo) || (int)$codigo === 0 || !isset(self::tratamientosTributoArca()[(int)$codigo]))) {
+            throw new RuntimeException('Seleccione un tipo de tributo ARCA válido para la percepción.');
+        }
+        if (isset($regimen['codigo_tributo_arca'])) {
+            if ($codigo !== null && $codigo !== '' && (int)$codigo !== (int)$regimen['codigo_tributo_arca']) {
+                throw new RuntimeException('El tipo de tributo del régimen cambió. Actualice la factura antes de guardar.');
+            }
+            return $regimen;
+        }
+        if ($codigo === null || $codigo === '') {
+            throw new RuntimeException('Complete el tipo de tributo ARCA del régimen ' . $regimen['regimen'] . '.');
+        }
+        if (!is_string($huella) || !hash_equals(self::huellaClasificacionRegimen($regimen), $huella)) {
+            throw new RuntimeException('Cambió la clasificación importada del régimen. Actualice la factura y revise su tipo de tributo ARCA.');
+        }
+        $consulta = $pdo->prepare('UPDATE regimenes_facturacion SET codigo_tributo_arca = ? WHERE id = ?');
+        $consulta->execute([(int)$codigo, (int)$idRegimen]);
+        $regimen['codigo_tributo_arca'] = (int)$codigo;
+        return $regimen;
+    }
+
+    public static function prepararTributosFactura(array $regimenes, bool $esExportacion): array
+    {
+        if ($esExportacion && $regimenes) {
+            throw new RuntimeException('Las percepciones locales no corresponden a una factura E.');
+        }
+        $tributos = [];
+        $identificadores = [];
+        foreach ($regimenes as $regimen) {
+            $id = (int)$regimen['id'];
+            if (isset($identificadores[$id])) {
+                throw new RuntimeException('Hay regímenes duplicados con el mismo código y artículo. Revise su importación.');
+            }
+            $identificadores[$id] = true;
+            $nombre = trim((string)($regimen['regimen_text'] ?? ''));
+            if (empty($regimen['id_regimen']) || !empty($regimen['anulado'])
+                || (isset($regimen['habilitado_bejerman']) && (int)$regimen['habilitado_bejerman'] !== 1)) {
+                throw new RuntimeException('El régimen ' . $nombre . ' no existe o no está habilitado.');
+            }
+            $codigo = $regimen['codigo_tributo_arca'] ?? null;
+            if ($codigo === null || !isset(self::tratamientosTributoArca()[(int)$codigo])) {
+                throw new RuntimeException('Defina el tratamiento ARCA del régimen ' . $nombre . ' desde Regímenes antes de emitir.');
+            }
+            if ((int)$codigo === 0 || (isset($regimen['tipo_regimen_bejerman']) && clasificarTipoRegimenFacturacion($regimen) !== 'PERCEPCION')
+                || (isset($regimen['computo_venta_bejerman']) && (int)$regimen['computo_venta_bejerman'] !== 2)) {
+                throw new RuntimeException('El régimen ' . $nombre . ' no es una percepción de venta a ingresar por el emisor. Las retenciones del cobro y ajustes comerciales requieren su tratamiento propio.');
+            }
+            $importe = (float)$regimen['monto'];
+            $base = (float)$regimen['base_imponible'];
+            $alicuota = (float)$regimen['porcentaje'];
+            if (!is_finite($importe) || !is_finite($base) || !is_finite($alicuota)
+                || $importe < 0 || $base < 0 || $alicuota < 0 || $alicuota > 100
+                || abs($alicuota - round($alicuota, 2)) > 0.000001
+                || (int)($regimen['signo_vta'] ?? 1) === 2) {
+                throw new RuntimeException('La base, alícuota o importe del régimen ' . $nombre . ' no es válido para un tributo de factura.');
+            }
+            if ($alicuota > 0 && abs(round($base * $alicuota / 100, 2) - round($importe, 2)) > 0.010001) {
+                throw new RuntimeException('El importe del régimen ' . $nombre . ' no coincide con su base y alícuota.');
+            }
+            if (round($importe, 2) === 0.0) {
+                continue;
+            }
+            if ($nombre === '') {
+                throw new RuntimeException('Complete la descripción del régimen antes de emitir.');
+            }
+            $tributos[] = [
+                'codigo_arca' => (int)$codigo,
+                'descripcion' => mb_substr($nombre, 0, 80),
+                'base_imponible' => round($base, 2),
+                'alicuota' => round($alicuota, 2),
+                'importe' => round($importe, 2),
+                'referencia_regimen' => trim((string)$regimen['codigo'] . ' ' . (string)$regimen['articulo']),
+            ];
+        }
+        return $tributos;
+    }
+
+    public static function exigirFacturaEditable(PDO $pdo, int $idFactura): array
+    {
+        $sql = 'SELECT fv.id, fv.id_estado, fv.pagada, fv.exportada, ca.estado AS estado_arca
+                FROM facturas_venta fv
+                LEFT JOIN comprobantes_arca ca ON ca.id_factura_venta = fv.id
+                WHERE fv.id = ?';
+        if ($pdo->inTransaction()) {
+            $sql .= ' FOR UPDATE';
+        }
+        $consulta = $pdo->prepare($sql);
+        $consulta->execute([$idFactura]);
+        $factura = $consulta->fetch(PDO::FETCH_ASSOC);
+        if (!$factura) {
+            throw new RuntimeException('La factura no existe.');
+        }
+        if (!in_array((int)$factura['id_estado'], [1, 2], true) || (int)$factura['pagada'] === 1
+            || (int)$factura['exportada'] === 1 || !empty($factura['estado_arca'])) {
+            throw new RuntimeException('Solo se puede modificar una factura pendiente o editable sin intentos de emisión ARCA.');
+        }
+        return $factura;
+    }
+
+    public static function prepararEdicionFacturaVenta(PDO $pdo, $idFactura, int $permiso = 339): string
+    {
+        if (!tienePermiso($permiso)) {
+            throw new RuntimeException('No tiene permiso para modificar facturas de venta.');
+        }
+        if (!is_scalar($idFactura) || filter_var($idFactura, FILTER_VALIDATE_INT) === false || (int)$idFactura < 1) {
+            throw new RuntimeException('La factura seleccionada no es válida.');
+        }
+        if (empty($_SESSION['csrf_factura_arca'])) {
+            $_SESSION['csrf_factura_arca'] = bin2hex(random_bytes(32));
+        }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $token = $_POST['csrf_token'] ?? null;
+            if (!is_string($token) || !hash_equals($_SESSION['csrf_factura_arca'], $token)) {
+                throw new RuntimeException('La sesión del formulario expiró. Vuelva a abrir la factura.');
+            }
+            if (!$pdo->inTransaction()) {
+                $pdo->beginTransaction();
+            }
+        }
+        self::exigirFacturaEditable($pdo, (int)$idFactura);
+        return $_SESSION['csrf_factura_arca'];
+    }
+
+    public static function facturaDesdeRegistro(PDO $pdo, string $tabla, $idRegistro): int
+    {
+        if (!in_array($tabla, ['facturas_venta_detalle', 'facturas_venta_retenciones'], true)
+            || !is_scalar($idRegistro) || filter_var($idRegistro, FILTER_VALIDATE_INT) === false || (int)$idRegistro < 1) {
+            throw new RuntimeException('El registro seleccionado no es válido.');
+        }
+        $consulta = $pdo->prepare('SELECT id_factura_venta FROM ' . $tabla . ' WHERE id = ?');
+        $consulta->execute([(int)$idRegistro]);
+        $idFactura = $consulta->fetchColumn();
+        if (!$idFactura) {
+            throw new RuntimeException('El registro seleccionado ya no existe.');
+        }
+        return (int)$idFactura;
+    }
+
+    public static function recalcularFacturaVenta(PDO $pdo, int $idFactura): void
+    {
+        $consulta = $pdo->prepare(
+            'SELECT d.subtotal, COALESCE(ti.tasa, 21) AS tasa, fv.id_tipo_comprobante
+             FROM facturas_venta_detalle d
+             INNER JOIN facturas_venta fv ON fv.id = d.id_factura_venta
+             INNER JOIN conceptos_contables cc ON cc.id = d.id_concepto_contable
+             LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva
+             WHERE fv.id = ?'
+        );
+        $consulta->execute([$idFactura]);
+        $gravado = 0;
+        $noGravado = 0;
+        $bases = [];
+        foreach ($consulta->fetchAll(PDO::FETCH_ASSOC) as $fila) {
+            $importe = (int)round((float)$fila['subtotal'] * 100);
+            $tipo = codigoArcaDesdeTipo($fila['id_tipo_comprobante']);
+            $tasa = (float)$fila['tasa'];
+            if (in_array($tipo, [11, 12, 13, 19, 20, 21, 211, 212, 213], true)) {
+                $tasa = 0;
+            }
+            if ($tasa > 0) {
+                $gravado += $importe;
+                $clave = number_format($tasa, 4, '.', '');
+                $bases[$clave] = ($bases[$clave] ?? 0) + $importe;
+            } else {
+                $noGravado += $importe;
+            }
+        }
+        $iva = 0;
+        foreach ($bases as $tasa => $base) {
+            $iva += (int)round($base * (float)$tasa / 100);
+        }
+        $consulta = $pdo->prepare('SELECT COALESCE(SUM(monto), 0) FROM facturas_venta_retenciones WHERE id_factura_venta = ?');
+        $consulta->execute([$idFactura]);
+        $otros = (int)round((float)$consulta->fetchColumn() * 100);
+        $actualizar = $pdo->prepare('UPDATE facturas_venta SET subtotal_gravado = ?, subtotal_no_gravado = ?, iva = ?, otros = ?, total = ? WHERE id = ?');
+        $actualizar->execute([$gravado / 100, $noGravado / 100, $iva / 100, $otros / 100, ($gravado + $noGravado + $iva + $otros) / 100, $idFactura]);
     }
 
     public static function tiposFacturaVenta(): array
     {
-        return [1 => 'A', 6 => 'B', 11 => 'C', 19 => 'E', 201 => 'A', 206 => 'B', 211 => 'C'];
+        $tipos = [];
+        foreach (self::FAMILIAS_COMPROBANTE as $codigo => $familia) {
+            $tipos[$codigo] = $familia['letra'];
+        }
+        return $tipos;
+    }
+
+    public static function datosTipoComprobante(int $codigo): array
+    {
+        foreach (self::FAMILIAS_COMPROBANTE as $factura => $familia) {
+            $clase = '';
+            if ($familia['debito'] === $codigo) {
+                $clase = 'debito';
+            } elseif ($familia['credito'] === $codigo) {
+                $clase = 'credito';
+            } elseif ($factura !== $codigo) {
+                continue;
+            }
+            return $familia + ['factura' => $factura, 'clase_nota' => $clase, 'exportacion' => $factura === 19, 'fce' => $factura >= 200];
+        }
+        throw new RuntimeException('El tipo de comprobante no está implementado para emisión.');
+    }
+
+    public static function tiposComprobanteEmitibles(): array
+    {
+        $tipos = [];
+        foreach (self::FAMILIAS_COMPROBANTE as $codigo => $familia) {
+            $tipos[$codigo] = 'Factura ' . $familia['nombre'];
+            $nombreNota = $familia['nombre'];
+            if ($codigo >= 200) {
+                $nombreNota = 'Electrónica MiPyME ' . $familia['letra'];
+            }
+            $tipos[$familia['debito']] = 'Nota de Débito ' . $nombreNota;
+            $tipos[$familia['credito']] = 'Nota de Crédito ' . $nombreNota;
+        }
+        return $tipos;
+    }
+
+    public static function modalidadesFacturaA(): array
+    {
+        return ['comun' => 'A común', 'cbu' => 'A con leyenda Pago en CBU informada', 'retencion' => 'A con leyenda Operación sujeta a retención'];
+    }
+
+    public static function validarTipoServicioPunto(int $tipo, string $modalidad): void
+    {
+        $datosTipo = self::datosTipoComprobante($tipo);
+        $modalidad = strtoupper(trim($modalidad));
+        if ($modalidad === 'CAEA') {
+            throw new RuntimeException('Este circuito emite con CAE; el punto de contingencia CAEA requiere su proceso específico.');
+        }
+        if (($modalidad === 'WSFEX' && !$datosTipo['exportacion']) || ($modalidad === 'WSFE' && $datosTipo['exportacion'])) {
+            throw new RuntimeException('El tipo de comprobante no corresponde al servicio del punto de venta.');
+        }
     }
 
     public static function validarTipoFacturaVenta(int $codigo): void
@@ -33,13 +406,234 @@ final class FacturacionARCA
         }
     }
 
-    public static function sugerenciasFacturaPorIva(): array
+    public static function sugerenciasFacturaPorIva(array $catalogo = []): array
     {
-        // IDs de condiciones_iva del sistema. La FCE requiere evaluar además su régimen específico.
+        $condiciones = self::CONDICIONES_IVA_LOCALES;
+        foreach ($catalogo as $fila) {
+            $condiciones[(int)$fila['id']] = self::condicionIvaArca((int)$fila['id'], (string)$fila['condicion_iva']);
+        }
+        $sugerencias = [];
+        foreach ($condiciones as $idEmisor => $emisorArca) {
+            foreach ($condiciones as $idReceptor => $receptorArca) {
+                $sugerencias[$idEmisor][$idReceptor] = self::tipoFacturaSugerido((int)$emisorArca, (int)$receptorArca);
+            }
+        }
+        return $sugerencias;
+    }
+
+    public static function condicionesIvaReceptorArca(): array
+    {
         return [
-            1 => [1 => 1, 3 => 6, 5 => 6, 6 => 1, 7 => 6],
-            6 => [1 => 11, 3 => 11, 5 => 11, 6 => 11, 7 => 11],
+            1 => ['descripcion' => 'IVA Responsable Inscripto', 'letras' => ['A', 'C'], 'alias' => ['inscripto', 'responsable inscripto']],
+            4 => ['descripcion' => 'IVA Sujeto Exento', 'letras' => ['B', 'C'], 'alias' => ['exento', 'iva exento', 'sujeto exento']],
+            5 => ['descripcion' => 'Consumidor Final', 'letras' => ['B', 'C'], 'alias' => []],
+            6 => ['descripcion' => 'Responsable Monotributo', 'letras' => ['A', 'C'], 'alias' => ['monotributista', 'monotributo']],
+            7 => ['descripcion' => 'Sujeto No Categorizado', 'letras' => ['B', 'C'], 'alias' => []],
+            8 => ['descripcion' => 'Proveedor del Exterior', 'letras' => ['B', 'C'], 'alias' => []],
+            9 => ['descripcion' => 'Cliente del Exterior', 'letras' => ['B', 'C'], 'alias' => []],
+            10 => ['descripcion' => 'IVA Liberado - Ley N° 19.640', 'letras' => ['B', 'C'], 'alias' => ['iva liberado', 'iva liberado ley 19640']],
+            13 => ['descripcion' => 'Monotributista Social', 'letras' => ['A', 'C'], 'alias' => []],
+            15 => ['descripcion' => 'IVA No Alcanzado', 'letras' => ['B', 'C'], 'alias' => ['no alcanzado']],
+            16 => ['descripcion' => 'Monotributo Trabajador Independiente Promovido', 'letras' => ['A', 'C'], 'alias' => []],
         ];
+    }
+
+    public static function condicionIvaArca(int $idLocal, string $descripcion = ''): ?int
+    {
+        $nombre = self::normalize($descripcion);
+        if ($nombre !== '') {
+            foreach (self::condicionesIvaReceptorArca() as $codigo => $condicion) {
+                $nombres = array_merge([$condicion['descripcion']], $condicion['alias']);
+                foreach ($nombres as $alias) {
+                    if (self::normalize($alias) === $nombre) {
+                        return $codigo;
+                    }
+                }
+            }
+            return null;
+        }
+        // Correspondencias históricas del catálogo local, distintas de los códigos ARCA.
+        return self::CONDICIONES_IVA_LOCALES[$idLocal] ?? null;
+    }
+
+    public static function tipoFacturaSugerido(int $emisorArca, int $receptorArca): int
+    {
+        if (in_array($emisorArca, [4, 6, 13, 16], true)) {
+            return 11;
+        }
+        $condicion = self::condicionesIvaReceptorArca()[$receptorArca] ?? null;
+        if ($emisorArca === 1 && $condicion !== null) {
+            if (in_array('A', $condicion['letras'], true)) {
+                return 1;
+            }
+            return 6;
+        }
+        return 0;
+    }
+
+    public static function documentosReceptorArca(): array
+    {
+        return [80 => 'CUIT', 86 => 'CUIL', 87 => 'CDI', 96 => 'DNI', 94 => 'Pasaporte', 91 => 'Cédula de identidad extranjera'];
+    }
+
+    public static function validarTipoDocumento($valor): ?int
+    {
+        if ($valor === '' || $valor === null) {
+            return null;
+        }
+        if (!is_scalar($valor) || !isset(self::documentosReceptorArca()[(int)$valor])
+            || !ctype_digit((string)$valor)) {
+            throw new RuntimeException('El tipo de documento del cliente no es válido.');
+        }
+        return (int)$valor;
+    }
+
+    public static function validarIdentificacionConsumidor(int $condicionIva, int $tipoDocumento, float $total, float $cotizacion): void
+    {
+        if ($condicionIva === 5 && $tipoDocumento === 99 && round($total * $cotizacion, 2) >= 10000000) {
+            throw new RuntimeException('Para un consumidor final, desde $10.000.000 debe registrar su DNI, CUIL, CDI o documento admitido en la ficha del cliente.');
+        }
+    }
+
+    public static function datosServicioFactura(array $datos): array
+    {
+        $resultado = ['concepto_arca' => null];
+        $concepto = $datos['concepto_arca'] ?? '';
+        if ($concepto !== '' && $concepto !== null) {
+            if (!is_scalar($concepto) || !in_array((string)$concepto, ['1', '2', '3'], true)) {
+                throw new RuntimeException('Seleccione un concepto de factura válido.');
+            }
+            $resultado['concepto_arca'] = (int)$concepto;
+        }
+        foreach (['fecha_servicio_desde', 'fecha_servicio_hasta', 'fecha_vencimiento_pago'] as $campo) {
+            $valor = $datos[$campo] ?? '';
+            if (!is_string($valor) && $valor !== null) {
+                throw new RuntimeException('La fecha informada no es válida.');
+            }
+            $resultado[$campo] = null;
+            if ($valor !== '' && $valor !== null) {
+                $resultado[$campo] = self::validDate($valor, str_replace('_', ' ', $campo));
+            }
+        }
+        if ($resultado['fecha_servicio_desde'] !== null && $resultado['fecha_servicio_hasta'] !== null
+            && $resultado['fecha_servicio_desde'] > $resultado['fecha_servicio_hasta']) {
+            throw new RuntimeException('El inicio del período de servicio no puede ser posterior al fin.');
+        }
+        return $resultado;
+    }
+
+    private static function credencialesArca(int $homologacion): array
+    {
+        $modo = 'PRODUCCION';
+        if ($homologacion === 1) {
+            $modo = 'HOMOLOGACION';
+        }
+        $certificado = obtenerVariableEntorno('ARCA_CERT_' . $modo);
+        $clave = obtenerVariableEntorno('ARCA_KEY_' . $modo);
+        if (!$certificado || !$clave || !is_readable($certificado) || !is_readable($clave)) {
+            throw new RuntimeException('Falta configurar el certificado y la clave privada de ARCA para ' . strtolower($modo) . '.');
+        }
+        if (realpath(dirname($certificado)) !== realpath(dirname($clave))) {
+            throw new RuntimeException('El certificado y la clave deben estar en el mismo directorio de recursos.');
+        }
+        if (!extension_loaded('openssl')) {
+            throw new RuntimeException('El servidor necesita la extensión OpenSSL.');
+        }
+        set_error_handler(static function (int $tipo, string $mensaje): bool {
+            throw new RuntimeException('No se pudo leer el certificado ARCA configurado.');
+        });
+        try {
+            $contenidoCertificado = file_get_contents($certificado);
+            $datosCertificado = openssl_x509_parse($contenidoCertificado);
+            $contenidoClave = file_get_contents($clave);
+            if (!openssl_x509_check_private_key($contenidoCertificado, $contenidoClave)) {
+                throw new RuntimeException('La clave privada configurada no corresponde al certificado ARCA.');
+            }
+        } finally {
+            restore_error_handler();
+        }
+        if ($datosCertificado === false || empty($datosCertificado['validTo_time_t'])
+            || (int)$datosCertificado['validTo_time_t'] < time()) {
+            throw new RuntimeException('El certificado ARCA no es válido o está vencido.');
+        }
+        if ((int)($datosCertificado['validFrom_time_t'] ?? 0) > time()) {
+            throw new RuntimeException('El certificado ARCA todavía no está vigente.');
+        }
+        return ['certificado' => $certificado, 'clave' => $clave];
+    }
+
+    public static function diagnosticoEmpresa(PDO $pdo, int $idEmpresa): array
+    {
+        $consulta = $pdo->prepare(
+            'SELECT e.empresa, e.cuit, e.direccion, e.iibb, e.fecha_inicio_actividades,
+                    e.id_condicion_iva, ci.condicion_iva
+             FROM empresas e LEFT JOIN condiciones_iva ci ON ci.id = e.id_condicion_iva WHERE e.id = ?'
+        );
+        $consulta->execute([$idEmpresa]);
+        $empresa = $consulta->fetch(PDO::FETCH_ASSOC);
+        if (!$empresa) {
+            throw new RuntimeException('La empresa seleccionada ya no existe.');
+        }
+        $faltantes = [];
+        foreach (['empresa' => 'razón social', 'direccion' => 'domicilio', 'iibb' => 'Ingresos Brutos', 'fecha_inicio_actividades' => 'inicio de actividades'] as $campo => $nombre) {
+            if (trim((string)($empresa[$campo] ?? '')) === '') {
+                $faltantes[] = 'Complete ' . $nombre . ' en la configuración de la empresa.';
+            }
+        }
+        if (!empty($empresa['fecha_inicio_actividades'])) {
+            try {
+                self::validDate((string)$empresa['fecha_inicio_actividades'], 'inicio de actividades');
+            } catch (RuntimeException $error) {
+                $faltantes[] = $error->getMessage();
+            }
+        }
+        if (!self::validCuit(self::digits((string)$empresa['cuit']))) {
+            $faltantes[] = 'Complete un CUIT válido en la empresa.';
+        }
+        if (!in_array(self::condicionIvaArca((int)$empresa['id_condicion_iva'], (string)$empresa['condicion_iva']), [1, 4, 6, 13, 16], true)) {
+            $faltantes[] = 'La condición IVA del emisor no está habilitada para este circuito.';
+        }
+        if (self::habilitada()) {
+            try {
+                self::credencialesArca(self::homologacion());
+                if (!class_exists('SoapClient')) {
+                    throw new RuntimeException('El servidor necesita la extensión SOAP.');
+                }
+            } catch (RuntimeException $error) {
+                $faltantes[] = $error->getMessage();
+            }
+        }
+        $ambiente = 'Producción';
+        if (self::homologacion() === 1) {
+            $ambiente = 'Homologación';
+        }
+        return ['faltantes' => $faltantes, 'ambiente' => $ambiente, 'habilitada' => self::habilitada()];
+    }
+
+    public static function verificarPuntoVenta(PDO $pdo, int $idEmpresa, int $punto, int $tipo): array
+    {
+        self::datosTipoComprobante($tipo);
+        $consulta = $pdo->prepare(
+            'SELECT e.cuit, p.emision_tipo FROM empresas e
+             INNER JOIN arca_puntos_venta p ON p.id_empresa = e.id
+             INNER JOIN arca_punto_venta_tipos t ON t.id_punto_venta = p.id
+             WHERE e.id = ? AND p.numero = ? AND p.bloqueado = 0 AND p.fecha_baja IS NULL
+               AND t.codigo_tipo_comprobante = ?'
+        );
+        $consulta->execute([$idEmpresa, $punto, $tipo]);
+        $puntoConfigurado = $consulta->fetch(PDO::FETCH_ASSOC);
+        if (!$puntoConfigurado) {
+            throw new RuntimeException('El punto y el tipo de comprobante no están configurados para esta empresa.');
+        }
+        self::validarTipoServicioPunto($tipo, (string)$puntoConfigurado['emision_tipo']);
+        $cliente = self::billing([
+            'id_empresa' => $idEmpresa,
+            'homologacion' => self::homologacion(),
+            'tipo_comprobante' => $tipo,
+            'datos_emisor' => self::encode(['cuit' => self::cuitDesarrolloForzado() ?? self::digits((string)$puntoConfigurado['cuit'])]),
+        ]);
+        $ultimo = $cliente->GetLastVoucher($punto, $tipo);
+        return ['ultimo_numero' => (int)$ultimo];
     }
 
     public static function consultarCatalogosExportacion(PDO $pdo, int $idEmpresa): array
@@ -84,6 +678,9 @@ final class FacturacionARCA
         foreach ($types as [$code, $description]) {
             $insert->execute([$code, $description]);
         }
+        foreach ([51, 52, 53] as $code) {
+            $insert->execute([$code, self::tiposComprobanteEmitibles()[$code]]);
+        }
     }
 
     public static function consultarCatalogosEmpresa(PDO $pdo, int $companyId): array
@@ -99,49 +696,80 @@ final class FacturacionARCA
             throw new RuntimeException('La empresa debe tener un CUIT válido para consultar sus catálogos en ARCA.');
         }
 
-        $billing = self::billing([
+        $cliente = self::afipClient([
             'id_empresa' => $companyId,
             'homologacion' => self::homologacion(),
             'datos_emisor' => self::encode(['cuit' => $cuit]),
         ]);
+        $billing = $cliente->ElectronicBilling;
         $salesPoints = [];
-        foreach (self::listResponse($billing->GetSalesPoints()) as $point) {
-            $number = (int)self::field($point, 'Nro', 0);
-            if ($number < 1 || $number > 99998) {
-                continue;
-            }
-            $blocked = in_array(
-                strtoupper(trim((string)self::field($point, 'Bloqueado', ''))),
-                ['S', 'SI', '1', 'TRUE'],
-                true
-            );
-            $endDate = trim((string)self::field($point, 'FchBaja', ''));
-            if (in_array(strtoupper($endDate), ['NULL', '0000-00-00'], true)) {
-                $endDate = '';
-            }
-            $salesPoints[] = [
-                'numero' => $number,
-                'emision_tipo' => (string)self::field($point, 'EmisionTipo', ''),
-                'bloqueado' => $blocked,
-                'fecha_baja' => $endDate,
-            ];
-        }
-
         $voucherTypes = [];
-        foreach (self::listResponse($billing->GetVoucherTypes()) as $type) {
-            $code = (int)self::field($type, 'Id', 0);
-            $description = trim((string)self::field($type, 'Desc', ''));
-            if ($code > 0 && $description !== '') {
-                $voucherTypes[] = [
-                    'codigo' => $code,
-                    'descripcion' => $description,
-                    'fecha_desde' => (string)self::field($type, 'FchDesde', ''),
-                    'fecha_hasta' => (string)self::field($type, 'FchHasta', ''),
+        $avisos = [];
+        try {
+            foreach (self::listResponse($billing->GetSalesPoints()) as $point) {
+                $number = (int)self::field($point, 'Nro', 0);
+                if ($number < 1 || $number > 99998) {
+                    continue;
+                }
+                $blocked = in_array(
+                    strtoupper(trim((string)self::field($point, 'Bloqueado', ''))),
+                    ['S', 'SI', '1', 'TRUE'],
+                    true
+                );
+                $endDate = trim((string)self::field($point, 'FchBaja', ''));
+                if (in_array(strtoupper($endDate), ['NULL', '0000-00-00'], true)) {
+                    $endDate = '';
+                }
+                $salesPoints[] = [
+                    'numero' => $number,
+                    'emision_tipo' => (string)self::field($point, 'EmisionTipo', ''),
+                    'bloqueado' => $blocked,
+                    'fecha_baja' => $endDate,
                 ];
             }
-        }
 
-        return ['puntos_venta' => $salesPoints, 'tipos_comprobante' => $voucherTypes];
+        } catch (Throwable $error) {
+            $avisos[] = 'Puntos WSFE: ' . $error->getMessage();
+        }
+        try {
+            foreach (self::listResponse($billing->GetVoucherTypes()) as $type) {
+                $code = (int)self::field($type, 'Id', 0);
+                $description = trim((string)self::field($type, 'Desc', ''));
+                if ($code > 0 && $description !== '') {
+                    $voucherTypes[] = [
+                        'codigo' => $code,
+                        'descripcion' => $description,
+                        'fecha_desde' => (string)self::field($type, 'FchDesde', ''),
+                        'fecha_hasta' => (string)self::field($type, 'FchHasta', ''),
+                    ];
+                }
+            }
+
+        } catch (Throwable $error) {
+            $avisos[] = 'Catalogo WSFE: ' . $error->getMessage();
+        }
+        try {
+            $exportacion = new FacturacionExportacionARCA($cliente, $cuit);
+            $puntosExportacion = $exportacion->puntosVenta();
+            $porNumero = [];
+            foreach ($salesPoints as $punto) {
+                $porNumero[$punto['numero']] = $punto;
+            }
+            foreach ($puntosExportacion as $punto) {
+                $porNumero[$punto['numero']] = $punto;
+            }
+            ksort($porNumero, SORT_NUMERIC);
+            $salesPoints = array_values($porNumero);
+            foreach ([19 => 'Factura E', 20 => 'Nota de Debito E', 21 => 'Nota de Credito E'] as $codigo => $descripcion) {
+                $voucherTypes[] = ['codigo' => $codigo, 'descripcion' => $descripcion, 'fecha_desde' => '', 'fecha_hasta' => ''];
+            }
+        } catch (Throwable $error) {
+            $avisos[] = 'WSFEX: ' . $error->getMessage();
+        }
+        if (!$salesPoints && !$voucherTypes) {
+            throw new RuntimeException(implode(' ', $avisos));
+        }
+        return ['puntos_venta' => $salesPoints, 'tipos_comprobante' => $voucherTypes, 'avisos' => $avisos];
     }
 
     public static function consultarActividadesEmpresa(PDO $pdo, int $companyId): array
@@ -246,7 +874,7 @@ final class FacturacionARCA
         if (!self::validCuit($cuitConsulta)) {
             throw new RuntimeException('El CUIT que desea consultar no es válido.');
         }
-        $cuitRepresentado = str_replace(['-', ' '], '', trim((string)getenv('ARCA_CUIT_REPRESENTADO_PADRON')));
+        $cuitRepresentado = str_replace(['-', ' '], '', trim(obtenerVariableEntorno('ARCA_CUIT_REPRESENTADO_PADRON')));
         if (!self::validCuit($cuitRepresentado)) {
             throw new RuntimeException('Configure ARCA_CUIT_REPRESENTADO_PADRON con el CUIT autorizado a consultar Constancia de Inscripción.');
         }
@@ -416,6 +1044,17 @@ final class FacturacionARCA
                     self::money($montos['importe']),
                 ]);
             }
+            $insertTributo = $pdo->prepare(
+                'INSERT INTO comprobantes_arca_tributos
+                 (id_comprobante_arca, codigo_arca, descripcion, base_imponible, alicuota, importe, referencia_regimen)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)'
+            );
+            foreach ($model['detalle']['tributos'] as $tributo) {
+                $insertTributo->execute([
+                    $idComprobante, $tributo['codigo_arca'], $tributo['descripcion'],
+                    $tributo['base_imponible'], $tributo['alicuota'], $tributo['importe'], $tributo['referencia_regimen'],
+                ]);
+            }
             if (!empty($model['comprobantes_asociados'])) {
                 $insertAsociado = $pdo->prepare(
                     'INSERT INTO comprobantes_arca_asociados
@@ -549,9 +1188,9 @@ final class FacturacionARCA
             }
 
             $solicitudValida = is_array($request);
-            if ($solicitudValida && (int)$record['tipo_comprobante'] === 19) {
+            if ($solicitudValida && in_array((int)$record['tipo_comprobante'], [19, 20, 21], true)) {
                 $solicitudValida = (int)($request['Punto_vta'] ?? 0) === (int)$record['punto_venta']
-                    && (int)($request['Cbte_Tipo'] ?? 0) === 19
+                    && in_array((int)($request['Cbte_Tipo'] ?? 0), [19, 20, 21], true)
                     && (int)($request['Cbte_nro'] ?? 0) === $number
                     && (int)($request['Id'] ?? 0) > 0;
             } elseif ($solicitudValida) {
@@ -755,6 +1394,26 @@ final class FacturacionARCA
 
         try {
             $billing = self::billing($record);
+            $detalle = json_decode((string)$record['detalle_comprobante'], true, 512, JSON_THROW_ON_ERROR);
+            if ($billing instanceof FacturacionExportacionARCA) {
+                $billing->comprobarPermisos($detalle['exportacion']['permisos'] ?? []);
+            } elseif (!empty($detalle['tributos'])) {
+                $codigosVigentes = [];
+                foreach (self::listResponse($billing->GetTaxTypes()) as $tipoTributo) {
+                    $desde = (string)self::field($tipoTributo, 'FchDesde', '');
+                    $hasta = (string)self::field($tipoTributo, 'FchHasta', '');
+                    $fechaFiscal = str_replace('-', '', (string)$record['fecha_comprobante']);
+                    if (($desde === '' || $desde <= $fechaFiscal)
+                        && ($hasta === '' || strtoupper($hasta) === 'NULL' || $hasta >= $fechaFiscal)) {
+                        $codigosVigentes[(int)self::field($tipoTributo, 'Id', 0)] = true;
+                    }
+                }
+                foreach ($detalle['tributos'] as $tributo) {
+                    if (!isset($codigosVigentes[(int)$tributo['codigo_arca']])) {
+                        throw new RuntimeException('El código de tributo configurado no está vigente en el catálogo de ARCA.');
+                    }
+                }
+            }
             $lastVoucher = (int)$billing->GetLastVoucher((int)$record['punto_venta'], (int)$record['tipo_comprobante']);
         } catch (Throwable $e) {
             self::saveError($pdo, (int)$record['id'], $e->getMessage());
@@ -777,7 +1436,7 @@ final class FacturacionARCA
             $qUltimoId = $pdo->prepare(
                 'SELECT COALESCE(MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(solicitud_arca, "$.Id")) AS UNSIGNED)), 0)
                  FROM comprobantes_arca WHERE homologacion = ? AND emisor_cuit = ?
-                   AND tipo_comprobante = 19 AND solicitud_arca IS NOT NULL'
+                   AND tipo_comprobante IN (19, 20, 21) AND solicitud_arca IS NOT NULL'
             );
             $qUltimoId->execute([(int)$record['homologacion'], $record['emisor_cuit']]);
             $idSolicitudExportacion = max((int)$qUltimoId->fetchColumn(), $billing->ultimoIdSolicitud()) + 1;
@@ -895,46 +1554,94 @@ final class FacturacionARCA
         $letter = strtoupper(trim((string)$invoice['letra']));
         $typeName = self::normalize((string)$invoice['tipo_comprobante']);
         $voucherTypeCode = (int)$invoice['id_tipo_comprobante'];
-        if ($voucherTypeCode >= 1001) $voucherTypeCode -= 1000;
-        $isExport = $voucherTypeCode === 19;
+        if ($voucherTypeCode >= 1001) {
+            $voucherTypeCode -= 1000;
+        }
+        $datosTipo = self::datosTipoComprobante($voucherTypeCode);
+        if ($letter !== $datosTipo['letra']) {
+            throw new RuntimeException('La clase del comprobante no coincide con su codigo ARCA.');
+        }
+        $isExport = $datosTipo['exportacion'];
+        $isFce = $datosTipo['fce'];
+        $isNote = $datosTipo['clase_nota'] !== '';
+        $isFceInvoice = $isFce && !$isNote;
+        if ($isNote) {
+            $idOrigen = filter_var($input['comprobante_origen'] ?? null, FILTER_VALIDATE_INT);
+            if ($idOrigen === false || $idOrigen < 1) {
+                throw new RuntimeException('Seleccione una factura de origen válida para la nota.');
+            }
+            $origenFiscal = self::loadById($pdo, (int)$idOrigen);
+            if (!$origenFiscal || $origenFiscal['estado'] !== 'autorizado'
+                || (int)$origenFiscal['tipo_comprobante'] !== $datosTipo['factura']
+                || (int)$origenFiscal['id_empresa'] !== (int)$invoice['id_empresa']) {
+                throw new RuntimeException('La nota requiere una factura autorizada de la misma empresa y familia de comprobantes.');
+            }
+            $emisorOrigen = json_decode((string)$origenFiscal['datos_emisor'], true, 512, JSON_THROW_ON_ERROR);
+            $receptorOrigen = json_decode((string)$origenFiscal['datos_receptor'], true, 512, JSON_THROW_ON_ERROR);
+            $detalleOrigen = json_decode((string)$origenFiscal['detalle_comprobante'], true, 512, JSON_THROW_ON_ERROR);
+            if (!empty($detalleOrigen['tributos'])) {
+                throw new RuntimeException('La factura original tiene percepciones. Falta definir el tratamiento de esos regímenes en sus notas antes de emitir el ajuste.');
+            }
+            foreach (['razon_social', 'domicilio', 'condicion_iva', 'cuit', 'email'] as $campoOrigen) {
+                $campoFactura = $campoOrigen;
+                if ($campoOrigen === 'domicilio') {
+                    $campoFactura = 'direccion';
+                }
+                $invoice['emisor_' . $campoFactura] = $emisorOrigen[$campoOrigen] ?? '';
+                $invoice['receptor_' . $campoFactura] = $receptorOrigen[$campoOrigen] ?? '';
+            }
+            $invoice['emisor_iibb'] = $emisorOrigen['ingresos_brutos'] ?? '';
+            $invoice['emisor_fecha_inicio_actividades'] = $emisorOrigen['fecha_inicio_actividades'] ?? '';
+            $invoice['modalidad_factura_a'] = $emisorOrigen['modalidad_factura_a'] ?? 'comun';
+            $invoice['emisor_cbu'] = $emisorOrigen['cbu'] ?? '';
+            $invoice['receptor_cuit'] = (string)$origenFiscal['receptor_numero_documento'];
+            $condicionOrigen = self::condicionesIvaReceptorArca()[(int)$origenFiscal['receptor_condicion_iva']] ?? null;
+            if ($condicionOrigen !== null) {
+                $invoice['receptor_condicion_iva'] = $condicionOrigen['descripcion'];
+            }
+            if ($datosTipo['factura'] === 51) {
+                $invoice['modalidad_factura_a'] = 'retencion';
+            }
+            $invoice['receptor_tipo_documento_configurado'] = null;
+            if ((int)$origenFiscal['receptor_tipo_documento'] !== 99) {
+                $invoice['receptor_tipo_documento_configurado'] = (int)$origenFiscal['receptor_tipo_documento'];
+            }
+            $invoice['moneda'] = (string)$origenFiscal['moneda'];
+            $invoice['cotizacion'] = (float)$origenFiscal['cotizacion'];
+        }
         $exportData = null;
         if ($isExport) {
             $exportData = FacturacionExportacionARCA::validarDatos(
                 json_decode((string)($invoice['datos_exportacion'] ?? '{}'), true, 512, JSON_THROW_ON_ERROR),
                 true,
-                (string)($invoice['condicion_venta'] ?? '')
+                (string)($invoice['condicion_venta'] ?? ''),
+                $voucherTypeCode
             );
         }
-        $isFceInvoice = in_array($voucherTypeCode, [201, 206, 211], true);
-        $isDebitNote = in_array($voucherTypeCode, [2, 7, 12], true);
-        $isCreditNote = in_array($voucherTypeCode, [3, 8, 13], true);
-        $isNote = $isDebitNote || $isCreditNote;
-        $unsupportedType = (strpos($typeName, 'credito') !== false && !$isFceInvoice)
-            || (strpos($typeName, 'mipyme') !== false && !$isFceInvoice)
-            || strpos($typeName, 'export') !== false;
-        $noteCodesByLetter = [
-            'A' => ['debito' => 2, 'credito' => 3],
-            'B' => ['debito' => 7, 'credito' => 8],
-            'C' => ['debito' => 12, 'credito' => 13],
-        ];
-        $noteKind = $isDebitNote ? 'debito' : ($isCreditNote ? 'credito' : '');
-        if ($isNote && (!isset($noteCodesByLetter[$letter])
-            || $noteCodesByLetter[$letter][$noteKind] !== $voucherTypeCode)) {
-            throw new RuntimeException('El tipo de nota no coincide con la letra de la factura seleccionada.');
-        }
-        if (!$isExport && ((!$isNote && (strpos($typeName, 'factura') !== 0 || $unsupportedType))
-            || (!$isNote && !$isFceInvoice && !isset(['A' => 1, 'B' => 6, 'C' => 11][$letter])))) {
-            throw new RuntimeException('Solo se emiten facturas locales A, B y C comunes y Facturas de Crédito Electrónicas MiPyME A, B y C.');
-        }
-        if ($isNote && $isFceInvoice) {
-            throw new RuntimeException('Las notas sobre Factura de Crédito Electrónica MiPyME requieren un circuito fiscal específico no habilitado.');
-        }
 
-        $issuerConditionId = (int)$invoice['emisor_condicion_iva_id'];
-        if (!$isExport && (($issuerConditionId === 1 && $letter === 'C') || ($issuerConditionId === 6 && $letter !== 'C'))) {
+        $issuerConditionId = self::condicionIvaArca((int)$invoice['emisor_condicion_iva_id'], (string)($invoice['emisor_condicion_iva'] ?? ''));
+        $modalidadA = (string)($invoice['modalidad_factura_a'] ?? 'comun');
+        $leyendaFacturaA = '';
+        if (!$isExport && !$isFce && $letter === 'A') {
+            if (!isset(self::modalidadesFacturaA()[$modalidadA])) {
+                throw new RuntimeException('Revise la modalidad de factura A configurada para la empresa.');
+            }
+            if (($modalidadA === 'retencion') !== ($datosTipo['factura'] === 51)) {
+                throw new RuntimeException('El tipo de factura A no corresponde a la modalidad configurada para la empresa.');
+            }
+            if ($modalidadA === 'cbu') {
+                if (!preg_match('/^[0-9]{22}$/D', (string)($invoice['emisor_cbu'] ?? ''))) {
+                    throw new RuntimeException('La factura A con CBU informada requiere configurar el CBU del emisor.');
+                }
+                $leyendaFacturaA = 'Pago en CBU informada';
+            } elseif ($modalidadA === 'retencion') {
+                $leyendaFacturaA = 'Operación sujeta a retención';
+            }
+        }
+        if (!$isExport && (($issuerConditionId === 1 && $letter === 'C') || (in_array($issuerConditionId, [4, 6, 13, 16], true) && $letter !== 'C'))) {
             throw new RuntimeException('La letra del comprobante no coincide con la condición fiscal de la empresa emisora.');
         }
-        if (!in_array($issuerConditionId, [1, 6], true)) {
+        if (!in_array($issuerConditionId, [1, 4, 6, 13, 16], true)) {
             throw new RuntimeException('La condición fiscal de la empresa emisora no está configurada para emitir por ARCA.');
         }
 
@@ -956,31 +1663,26 @@ final class FacturacionARCA
         if ($pointOfSale < 1 || $pointOfSale > 99998) {
             throw new RuntimeException('El punto de venta de la factura debe estar entre 1 y 99998.');
         }
-        if (!$isExport && !$isNote && !$isFceInvoice) {
-            $voucherTypeCode = ['A' => 1, 'B' => 6, 'C' => 11][$letter];
-        } elseif (!$isExport && !$isNote && (($letter === 'A' && $voucherTypeCode !== 201)
-            || ($letter === 'B' && $voucherTypeCode !== 206)
-            || ($letter === 'C' && $voucherTypeCode !== 211))) {
-            throw new RuntimeException('El tipo ARCA de Factura de Crédito Electrónica no coincide con la letra del comprobante.');
-        }
         $configuredType = $pdo->prepare(
-            'SELECT COUNT(*)
+            'SELECT p.emision_tipo
              FROM arca_puntos_venta p
              INNER JOIN arca_punto_venta_tipos t ON t.id_punto_venta = p.id
              WHERE p.id_empresa = ? AND p.numero = ? AND p.bloqueado = 0
                AND p.fecha_baja IS NULL AND t.codigo_tipo_comprobante = ?'
         );
         $configuredType->execute([(int)$invoice['id_empresa'], $pointOfSale, $voucherTypeCode]);
-        if ((int)$configuredType->fetchColumn() === 0) {
+        $modalidadPunto = $configuredType->fetchColumn();
+        if ($modalidadPunto === false) {
             throw new RuntimeException('El punto de venta y el tipo de comprobante deben estar configurados para esta empresa antes de emitir por ARCA.');
         }
+        self::validarTipoServicioPunto($voucherTypeCode, (string)$modalidadPunto);
 
         $date = self::validDate((string)$invoice['fecha_emitida'], 'fecha de emisión');
         if (strtotime($date) > strtotime(date('Y-m-d'))) {
             throw new RuntimeException('La fecha de emisión no puede ser futura.');
         }
 
-        $concept = filter_var($input['concepto_arca'] ?? null, FILTER_VALIDATE_INT);
+        $concept = filter_var($input['concepto_arca'] ?? $invoice['concepto_arca'] ?? null, FILTER_VALIDATE_INT);
         if ($isExport) {
             $concept = 1;
             if ($exportData['tipo'] === 2) {
@@ -992,16 +1694,16 @@ final class FacturacionARCA
         }
         $serviceFrom = $serviceTo = $paymentDue = null;
         if (!$isExport && $concept !== 1) {
-            $serviceFrom = self::validDate((string)($input['fecha_servicio_desde'] ?? ''), 'inicio del período de servicio');
-            $serviceTo = self::validDate((string)($input['fecha_servicio_hasta'] ?? ''), 'fin del período de servicio');
+            $serviceFrom = self::validDate((string)($input['fecha_servicio_desde'] ?? $invoice['fecha_servicio_desde'] ?? ''), 'inicio del período de servicio');
+            $serviceTo = self::validDate((string)($input['fecha_servicio_hasta'] ?? $invoice['fecha_servicio_hasta'] ?? ''), 'fin del período de servicio');
             if ($serviceFrom > $serviceTo) {
                 throw new RuntimeException('El inicio del período de servicio no puede ser posterior al fin.');
             }
         }
-        if (!$isExport && ($isFceInvoice || $concept !== 1)) {
+        if (!$isExport && ($isFceInvoice || $concept !== 1) && !($isFce && $isNote)) {
             $paymentDueRaw = $isFceInvoice
                 ? (string)($invoice['fce_fecha_vencimiento'] ?? $input['fecha_vencimiento_pago'] ?? '')
-                : (string)($input['fecha_vencimiento_pago'] ?? '');
+                : (string)($input['fecha_vencimiento_pago'] ?? $invoice['fecha_vencimiento_pago'] ?? '');
             $paymentDue = self::validDate($paymentDueRaw, 'vencimiento de pago');
             if ($paymentDue < $date) {
                 throw new RuntimeException('El vencimiento de pago no puede ser anterior a la fecha de emisión.');
@@ -1018,6 +1720,16 @@ final class FacturacionARCA
         }
 
         $fceData = null;
+        if ($isFce && $isNote) {
+            $anulacion = $input['fce_anulacion'] ?? null;
+            if (!is_string($anulacion) || !in_array($anulacion, ['S', 'N'], true)) {
+                throw new RuntimeException('Indique si la factura FCE fue rechazada por el comprador.');
+            }
+            if ($anulacion === 'S' && $datosTipo['clase_nota'] !== 'credito') {
+                throw new RuntimeException('Para anular una factura FCE rechazada por el comprador debe emitir una nota de crédito.');
+            }
+            $fceData = ['anulacion' => $anulacion];
+        }
         if ($isFceInvoice) {
             $fceCbu = preg_replace('/\D+/', '', (string)($invoice['fce_cbu'] ?? ''));
             $fceAlias = trim((string)($invoice['fce_alias_cbu'] ?? ''));
@@ -1041,12 +1753,12 @@ final class FacturacionARCA
         }
 
         $conditionId = (int)$invoice['receptor_condicion_iva_id'];
-        $receiverVat = [1 => 1, 3 => 5, 5 => 4, 6 => 6, 7 => 7][$conditionId] ?? null;
+        $receiverVat = self::condicionIvaArca($conditionId, (string)($invoice['receptor_condicion_iva'] ?? ''));
         if (!$isExport && $receiverVat === null) {
             throw new RuntimeException('La condición IVA del cliente no tiene una correspondencia ARCA confirmada. Actualice su ficha antes de emitir.');
         }
-        if (trim((string)$invoice['receptor_razon_social']) === ''
-            || trim((string)($invoice['receptor_direccion'] ?? '')) === '') {
+        if (($isExport || $receiverVat !== 5) && (trim((string)$invoice['receptor_razon_social']) === ''
+            || trim((string)($invoice['receptor_direccion'] ?? '')) === '')) {
             throw new RuntimeException('Complete razón social y domicilio del cliente antes de emitir.');
         }
         $receiverDocument = self::digits((string)$invoice['receptor_cuit']);
@@ -1061,11 +1773,22 @@ final class FacturacionARCA
                 $receiverDocumentType = 80;
                 $receiverDocument = $exportData['cuit_pais'];
             }
+        } elseif (self::validarTipoDocumento($invoice['receptor_tipo_documento_configurado'] ?? null) !== null) {
+            $receiverDocumentType = self::validarTipoDocumento($invoice['receptor_tipo_documento_configurado']);
+            $documentoOriginal = trim((string)$invoice['receptor_cuit']);
+            if (preg_match('/[^0-9 .-]/D', $documentoOriginal)) {
+                throw new RuntimeException('WSFE requiere un número de documento numérico. Para este cliente registre un CUIT, CUIL, CDI u otra identificación numérica admitida.');
+            }
+            if ($receiverDocument === '' || strlen($receiverDocument) > 11
+                || (in_array($receiverDocumentType, [80, 86, 87], true) && !self::validCuit($receiverDocument))
+                || ($receiverDocumentType === 96 && strlen($receiverDocument) > 8)) {
+                throw new RuntimeException('La identificación del cliente no corresponde al tipo de documento configurado.');
+            }
         } elseif (strlen($receiverDocument) === 11 && self::validCuit($receiverDocument)) {
             $receiverDocumentType = 80;
-        } elseif (in_array(strlen($receiverDocument), [7, 8], true) && $conditionId === 3) {
+        } elseif (strlen($receiverDocument) >= 1 && strlen($receiverDocument) <= 8 && $receiverVat === 5) {
             $receiverDocumentType = 96;
-        } elseif ($receiverDocument === '' && $conditionId === 3) {
+        } elseif ($receiverDocument === '' && $receiverVat === 5) {
             $receiverDocument = '0';
             $receiverDocumentType = 99;
         } else {
@@ -1073,8 +1796,14 @@ final class FacturacionARCA
             $receiverDocument = '0'; */
             throw new RuntimeException('El documento del cliente debe ser un CUIT válido o, para consumidor final, un DNI válido.');        
             }
-        if ($letter === 'A' && ($receiverVat !== 1 || $receiverDocumentType !== 80)) {
-            throw new RuntimeException('Una factura A requiere un receptor Responsable Inscripto.');
+        if ($letter === 'A' && (!in_array($receiverVat, [1, 6, 13, 16], true) || $receiverDocumentType !== 80)) {
+            throw new RuntimeException('Una factura A requiere un receptor inscripto o monotributista con CUIT válido.');
+        }
+        if (!$isExport && $receiverVat !== 5 && $receiverDocumentType !== 80) {
+            throw new RuntimeException('Para la condición IVA seleccionada, el receptor debe identificarse con CUIT.');
+        }
+        if (!$isExport && !in_array($letter, self::condicionesIvaReceptorArca()[$receiverVat]['letras'] ?? [], true)) {
+            throw new RuntimeException('La condición IVA del receptor no corresponde a la clase de comprobante seleccionada.');
         }
 
         $associatedIds = [];
@@ -1091,10 +1820,13 @@ final class FacturacionARCA
             if (!$associatedIds) {
                 throw new RuntimeException('Seleccione al menos una factura autorizada para asociar a la nota.');
             }
+            if ($isFce && count($associatedIds) !== 1) {
+                throw new RuntimeException('La nota FCE debe asociarse a una única factura de crédito electrónica.');
+            }
             $marks = implode(',', array_fill(0, count($associatedIds), '?'));
             $qAssociated = $pdo->prepare(
                 "SELECT id, tipo_comprobante, estado, homologacion, emisor_cuit,
-                        receptor_numero_documento, punto_venta, numero_comprobante, fecha_comprobante
+                        receptor_numero_documento, datos_receptor, punto_venta, numero_comprobante, fecha_comprobante
                  FROM comprobantes_arca WHERE id IN ($marks)"
             );
             $qAssociated->execute($associatedIds);
@@ -1102,19 +1834,25 @@ final class FacturacionARCA
             if (count($associatedRows) !== count($associatedIds)) {
                 throw new RuntimeException('Una factura asociada ya no está disponible.');
             }
-            $associatedLetters = [
-                1 => 'A', 2 => 'A', 3 => 'A', 6 => 'B', 7 => 'B', 8 => 'B',
-                11 => 'C', 12 => 'C', 13 => 'C',
-            ];
             foreach ($associatedRows as $associatedRow) {
                 $associatedType = (int)$associatedRow['tipo_comprobante'];
                 if ($associatedRow['estado'] !== 'autorizado'
                     || (int)$associatedRow['homologacion'] !== self::homologacion()
                     || (string)$associatedRow['emisor_cuit'] !== $cuitArca
-                    || self::digits((string)$associatedRow['receptor_numero_documento']) !== $number
-                    || ($associatedLetters[$associatedType] ?? '') !== $letter
+                    || self::digits((string)$associatedRow['receptor_numero_documento']) !== $receiverDocument
+                    || $associatedType !== $datosTipo['factura']
                     || empty($associatedRow['numero_comprobante'])) {
                     throw new RuntimeException('Las facturas asociadas deben estar autorizadas y tener la misma letra y CUIT receptor que la nota.');
+                }
+                if ($isExport) {
+                    $receptorAsociado = json_decode((string)$associatedRow['datos_receptor'], true, 512, JSON_THROW_ON_ERROR);
+                    if ((string)($receptorAsociado['id_impositivo'] ?? '') !== $exportData['id_impositivo']
+                        || (string)($receptorAsociado['razon_social'] ?? '') !== (string)$invoice['receptor_razon_social']) {
+                        throw new RuntimeException('La nota E debe conservar la identificación del comprador de la factura asociada.');
+                    }
+                }
+                if ((string)$associatedRow['fecha_comprobante'] > $date) {
+                    throw new RuntimeException('La fecha de la nota no puede ser anterior a la factura asociada.');
                 }
                 $associatedDetails[] = [
                     'id' => (int)$associatedRow['id'],
@@ -1132,7 +1870,7 @@ final class FacturacionARCA
                     break;
                 }
             }
-            if (!$sourceMatch || !in_array((int)$sourceMatch['tipo'], [1, 6, 11], true)
+            if (!$sourceMatch || (int)$sourceMatch['tipo'] !== $datosTipo['factura']
                 || $sourceMatch['punto_venta'] !== $pointOfSale) {
                 throw new RuntimeException('La factura de origen debe estar asociada y la nota debe conservar su punto de venta.');
             }
@@ -1162,7 +1900,7 @@ final class FacturacionARCA
         $q = $pdo->prepare(
             "SELECT d.id, d.descripcion, d.ncm, d.cantidad, d.precio, d.subtotal,
                     d.porcentaje_descuento $columnaUnidadExportacion, cc.codigo AS concepto_codigo,
-                    cc.descripcion AS concepto_text, COALESCE(ti.tasa, 21) AS tasa_iva
+                    cc.descripcion AS concepto_text, ti.tasa AS tasa_iva
              FROM facturas_venta_detalle d
              INNER JOIN conceptos_contables cc ON cc.id = d.id_concepto_contable
              LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva
@@ -1186,7 +1924,6 @@ final class FacturacionARCA
 
         $ivaByCode = [];
         $items = [];
-        $receiverExempt = $conditionId === 5;
         $exemptCents = 0;
         $exportCents = 0;
         foreach ($rows as $row) {
@@ -1202,10 +1939,13 @@ final class FacturacionARCA
                 throw new RuntimeException('Hay un renglón con cantidad, importe o descuento inválido.');
             }
             $rate = 0.0;
-            if (!$isExport && $letter !== 'C' && !$receiverExempt) {
+            if (!$isExport && $letter !== 'C') {
+                if ($row['tasa_iva'] === null) {
+                    throw new RuntimeException('Configure la alícuota de IVA del concepto contable antes de emitir.');
+                }
                 $rate = (float)$row['tasa_iva'];
             }
-            if (!$isExport && $letter !== 'C' && !$receiverExempt && abs($rate) < 0.0001) {
+            if (!$isExport && $letter !== 'C' && abs($rate) < 0.0001) {
                 throw new RuntimeException('No se puede emitir un renglón al 0% sin distinguir si es gravado, exento o no gravado. Configure su clasificación fiscal antes de emitir.');
             }
             if ($isExport) {
@@ -1216,11 +1956,6 @@ final class FacturacionARCA
                     $netPrice = round($netBaseCents / 100 / $quantity / (1 - $discount / 100), 6);
                 }
                 $itemBaseCents = $netBaseCents;
-            } elseif ($receiverExempt || ($isFceInvoice && $letter === 'C')) {
-                $code = 0;
-                $exemptCents += $netBaseCents;
-                $netPrice = (float)$row['precio'] > 0 ? round((float)$row['precio'], 2) : 0;
-                $itemBaseCents = 0;
             } else {
                 $code = self::aliquotCode($rate);
                 if (!isset($ivaByCode[$code])) {
@@ -1265,6 +2000,10 @@ final class FacturacionARCA
         $number = $receiverDocument;
         $companyCond = (string)$invoice['emisor_condicion_iva'];
         $receiverCond = (string)$invoice['receptor_condicion_iva'];
+        $razonSocialReceptor = trim((string)$invoice['receptor_razon_social']);
+        if ($razonSocialReceptor === '' && $receiverVat === 5) {
+            $razonSocialReceptor = 'Consumidor final';
+        }
         $relatedRemito = null;
         $remitoText = '';
         $remitoPoint = trim((string)($invoice['remito_punto_venta'] ?? ''));
@@ -1302,6 +2041,23 @@ final class FacturacionARCA
         if (!$paymentConditions && !empty($invoice['condicion_venta'])) {
             $paymentConditions = [(string)$invoice['condicion_venta']];
         }
+        $consultaRegimenes = $pdo->prepare(
+            "SELECT r.*, rf.id AS id_regimen, rf.anulado, rf.signo_vta,
+                    rf.tipo_regimen_bejerman, rf.computo_venta_bejerman, rf.habilitado_bejerman, rf.codigo_tributo_arca
+             FROM facturas_venta_retenciones r
+             LEFT JOIN regimenes_facturacion rf ON rf.codigo = r.codigo
+               AND COALESCE(rf.articulo, '') = COALESCE(r.articulo, '')
+             WHERE r.id_factura_venta = ? ORDER BY r.id"
+        );
+        $consultaRegimenes->execute([(int)$invoice['id']]);
+        $tributos = self::prepararTributosFactura($consultaRegimenes->fetchAll(PDO::FETCH_ASSOC), $isExport);
+        $tributosCentavos = 0;
+        foreach ($tributos as $tributo) {
+            if ($tributo['codigo_arca'] === 13 && ($receiverVat !== 7 || $letter !== 'B')) {
+                throw new RuntimeException('La percepción de IVA de sujeto no categorizado requiere el receptor y la clase B correspondientes.');
+            }
+            $tributosCentavos += (int)round($tributo['importe'] * 100);
+        }
 
         $model = [
             'emisor' => [
@@ -1313,9 +2069,12 @@ final class FacturacionARCA
                 'ingresos_brutos' => (string)($invoice['emisor_iibb'] ?? ''),
                 'fecha_inicio_actividades' => (string)($invoice['emisor_fecha_inicio_actividades'] ?? ''),
                 'condicion_iva' => $companyCond,
+                'condicion_iva_arca' => $issuerConditionId,
+                'modalidad_factura_a' => $modalidadA,
+                'cbu' => (string)($invoice['emisor_cbu'] ?? ''),
             ],
             'receptor' => [
-                'razon_social' => (string)$invoice['receptor_razon_social'],
+                'razon_social' => $razonSocialReceptor,
                 'cuit' => $receiverDocumentType === 80 ? $number : '',
                 'domicilio' => (string)($invoice['receptor_direccion'] ?? ''),
                 'email' => (string)($invoice['receptor_email'] ?? ''),
@@ -1335,26 +2094,30 @@ final class FacturacionARCA
             'fecha_servicio_desde' => $serviceFrom,
             'fecha_servicio_hasta' => $serviceTo,
             'fecha_vencimiento_pago' => $paymentDue,
-            'es_fce' => $isFceInvoice,
+            'es_fce' => $isFce,
             'fce' => $fceData,
             'moneda' => $currency,
             'moneda_texto' => (string)$invoice['moneda'],
             'cotizacion' => $exchangeRate,
-            'total_centavos' => $netCents + $ivaCents + $exemptCents + $exportCents,
+            'total_centavos' => $netCents + $ivaCents + $exemptCents + $exportCents + $tributosCentavos,
             'neto_centavos' => $netCents,
             'iva_centavos' => $ivaCents,
             'no_gravado_centavos' => $exportCents,
             'exento_centavos' => $exemptCents,
-            'tributos_centavos' => 0,
+            'tributos_centavos' => $tributosCentavos,
             'iva_por_codigo' => $ivaByCode,
             'detalle' => [
                 'version' => 1,
+                'tributos' => $tributos,
                 'letra' => $letter,
                 'tipo_comprobante_nombre' => (string)$invoice['tipo_comprobante'],
                 'ncm' => $defaultNcm,
                 'proyecto' => (string)($invoice['proyecto_codigo'] ?? ''),
                 'observaciones' => (string)($invoice['observaciones'] ?? ''),
                 'leyenda_impositiva' => (string)($invoice['leyenda_impositiva'] ?? ''),
+                'leyenda_factura_a' => $leyendaFacturaA,
+                'leyenda_monotributo' => '',
+                'transparencia_fiscal' => $issuerConditionId === 1 && $receiverVat === 5 && $letter === 'B',
                 'comprobante_asociado' => $relatedRemito,
                 'comprobantes_asociados' => $associatedDetails,
                 'remito' => $remitoText,
@@ -1367,6 +2130,15 @@ final class FacturacionARCA
                 'items' => $items,
             ],
         ];
+        if (!$isExport) {
+            self::validarIdentificacionConsumidor((int)$receiverVat, $receiverDocumentType, $model['total_centavos'] / 100, $exchangeRate);
+        }
+        if (isset($invoice['total']) && (int)round((float)$invoice['total'] * 100) !== $model['total_centavos']) {
+            throw new RuntimeException('El total local no coincide con el total fiscal calculado. Revise los conceptos e impuestos antes de emitir.');
+        }
+        if ($letter === 'A' && in_array($receiverVat, [6, 13, 16], true)) {
+            $model['detalle']['leyenda_monotributo'] = 'El crédito fiscal discriminado en el presente comprobante solo podrá ser computado a efectos del Procedimiento permanente de transición al Régimen General.';
+        }
         if ($isExport) {
             // Valida la solicitud completa antes de guardar un definitivo, sin consultar ARCA.
             FacturacionExportacionARCA::payload([
@@ -1377,6 +2149,7 @@ final class FacturacionARCA
                 'moneda' => $currency,
                 'cotizacion' => $exchangeRate,
                 'importe_total' => $model['total_centavos'] / 100,
+                'tipo_comprobante' => $voucherTypeCode,
             ], 1, 1);
         }
         return $model;
@@ -1384,7 +2157,7 @@ final class FacturacionARCA
 
     private static function payload(PDO $pdo, array $record, int $number, int $idSolicitudExportacion = 0): array
     {
-        if ((int)$record['tipo_comprobante'] === 19) {
+        if (in_array((int)$record['tipo_comprobante'], [19, 20, 21], true)) {
             return FacturacionExportacionARCA::payload($record, $number, $idSolicitudExportacion);
         }
         $issuer = json_decode((string)$record['datos_emisor'], true);
@@ -1414,7 +2187,9 @@ final class FacturacionARCA
             $request['FchServDesde'] = date('Ymd', strtotime((string)$record['fecha_servicio_desde']));
             $request['FchServHasta'] = date('Ymd', strtotime((string)$record['fecha_servicio_hasta']));
         }
-        if ((int)$record['concepto'] !== 1 || !empty($detail['fce'])) {
+        $tipoSolicitud = self::datosTipoComprobante((int)$record['tipo_comprobante']);
+        if (((int)$record['concepto'] !== 1 || !empty($detail['fce']))
+            && !($tipoSolicitud['fce'] && $tipoSolicitud['clase_nota'] !== '')) {
             $request['FchVtoPago'] = date('Ymd', strtotime((string)$record['fecha_vencimiento_pago']));
         }
 
@@ -1463,6 +2238,9 @@ final class FacturacionARCA
         $fce = $detail['fce'] ?? null;
         if (is_array($fce)) {
             $optionalFields = [];
+            if (isset($fce['anulacion'])) {
+                $optionalFields[] = ['Id' => 22, 'Valor' => $fce['anulacion']];
+            }
             if (!empty($fce['cbu'])) {
                 $optionalFields[] = ['Id' => 2101, 'Valor' => (string)$fce['cbu']];
             }
@@ -1480,6 +2258,18 @@ final class FacturacionARCA
         $ivaRows = self::ivaRowsFromSnapshot($detail);
         if ($ivaRows && !in_array((int)$record['tipo_comprobante'], [11, 12, 13, 211, 212, 213], true)) {
             $request['Iva'] = $ivaRows;
+        }
+        if (!empty($detail['tributos'])) {
+            $request['Tributos'] = [];
+            foreach ($detail['tributos'] as $tributo) {
+                $request['Tributos'][] = [
+                    'Id' => (int)$tributo['codigo_arca'],
+                    'Desc' => $tributo['descripcion'],
+                    'BaseImp' => $tributo['base_imponible'],
+                    'Alic' => $tributo['alicuota'],
+                    'Importe' => $tributo['importe'],
+                ];
+            }
         }
         if (isset($issuer['cuit'], $receiver['numero_documento'])) {
             return $request;
@@ -1513,7 +2303,7 @@ final class FacturacionARCA
 
     private static function billing(array $record)
     {
-        if ((int)($record['tipo_comprobante'] ?? 0) === 19) {
+        if (in_array((int)($record['tipo_comprobante'] ?? 0), [19, 20, 21], true)) {
             $issuer = json_decode((string)$record['datos_emisor'], true, 512, JSON_THROW_ON_ERROR);
             return new FacturacionExportacionARCA(self::afipClient($record), (string)$issuer['cuit']);
         }
@@ -1528,14 +2318,9 @@ final class FacturacionARCA
         $issuer = json_decode((string)$record['datos_emisor'], true);
         $companyId = (int)$record['id_empresa'];
         $mode = (int)$record['homologacion'] === 1 ? 'HOMOLOGACION' : 'PRODUCCION';
-        $cert = getenv('ARCA_CERT_' . $mode);
-        $key = getenv('ARCA_KEY_' . $mode);
-        if (!$cert || !$key || !is_readable($cert) || !is_readable($key)) {
-            throw new RuntimeException('Faltan el certificado o la clave privada ARCA en la configuración del servidor (vars ARCA_CERT_' . $mode . ' / ARCA_KEY_' . $mode . ').');
-        }
-        if (realpath(dirname($cert)) !== realpath(dirname($key))) {
-            throw new RuntimeException('El certificado y la clave privada ARCA deben estar en el mismo directorio de recursos.');
-        }
+        $credenciales = self::credencialesArca((int)$record['homologacion']);
+        $cert = $credenciales['certificado'];
+        $key = $credenciales['clave'];
         if (!is_file(self::SDK_DIR . '/Afip.php')) {
             throw new RuntimeException('No se encontró el SDK ARCA indicado en la documentación del proyecto.');
         }
@@ -1549,23 +2334,28 @@ final class FacturacionARCA
             }
         }
 
-        $taDirectory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'gruponh_arca_ta'
-            . DIRECTORY_SEPARATOR . $mode . DIRECTORY_SEPARATOR . $issuer['cuit'] . DIRECTORY_SEPARATOR;
+        $identidadCertificado = openssl_x509_fingerprint(file_get_contents($cert), 'sha256');
+        if ($identidadCertificado === false) {
+            throw new RuntimeException('No se pudo identificar el certificado para reutilizar las autorizaciones ARCA.');
+        }
+        $taDirectory = $resourceDir . 'tickets' . DIRECTORY_SEPARATOR . $mode
+            . DIRECTORY_SEPARATOR . $identidadCertificado . DIRECTORY_SEPARATOR;
         if (!is_dir($taDirectory) && !mkdir($taDirectory, 0700, true) && !is_dir($taDirectory)) {
-            throw new RuntimeException('No se pudo crear el directorio privado temporal de tickets ARCA.');
+            throw new RuntimeException('No se pudo crear la carpeta privada de tickets ARCA junto al certificado. Solicite revisar sus permisos de escritura.');
         }
 
-        require_once self::SDK_DIR . '/Afip.php';
+        require_once __DIR__ . '/ClienteAutenticacionARCA.php';
         $options = [
             'CUIT' => $issuer['cuit'],
             'production' => $mode === 'PRODUCCION',
             'exceptions' => true,
             'res_folder' => $resourceDir,
             'ta_folder' => $taDirectory,
+            'cache_id' => $identidadCertificado,
             'cert' => basename($cert),
             'key' => basename($key),
         ];
-        $afip = new Afip($options);
+        $afip = new ClienteAutenticacionARCA($options);
         return $afip;
     }
 
@@ -1582,6 +2372,7 @@ final class FacturacionARCA
                     e.direccion AS emisor_direccion, e.email AS emisor_email, e.iibb AS emisor_iibb,
                     e.fecha_inicio_actividades AS emisor_fecha_inicio_actividades,
                     e.id_condicion_iva AS emisor_condicion_iva_id, ec.condicion_iva AS emisor_condicion_iva,
+                    e.modalidad_factura_a, e.cbu_emisor AS emisor_cbu,
                     COALESCE(
                         (SELECT GROUP_CONCAT(fp2.forma_pago ORDER BY fp2.forma_pago SEPARATOR ', ')
                          FROM facturas_venta_condiciones_pago fvp
@@ -1590,6 +2381,7 @@ final class FacturacionARCA
                         fp.forma_pago
                     ) AS condicion_venta,
                     c.razon_social AS receptor_razon_social, c.cuit AS receptor_cuit,
+                    c.tipo_documento_arca AS receptor_tipo_documento_configurado,
                     c.direccion AS receptor_direccion, c.email AS receptor_email,
                     c.id_condicion_iva AS receptor_condicion_iva_id, rc.condicion_iva AS receptor_condicion_iva
              FROM facturas_venta fv
@@ -1701,7 +2493,7 @@ final class FacturacionARCA
 
     private static function coincide($voucher, array $request): bool
     {
-        if ((int)($request['Cbte_Tipo'] ?? 0) === 19) {
+        if (in_array((int)($request['Cbte_Tipo'] ?? 0), [19, 20, 21], true)) {
             return FacturacionExportacionARCA::coincide($voucher, $request);
         }
         foreach ([
@@ -1729,7 +2521,37 @@ final class FacturacionARCA
                 return false;
             }
         }
+        if (!self::coincidenFilas(self::field(self::field($voucher, 'CbtesAsoc', null), 'CbteAsoc', []), $request['CbtesAsoc']['CbteAsoc'] ?? [], ['Tipo', 'PtoVta', 'Nro', 'Cuit', 'CbteFch'])) {
+            return false;
+        }
+        if (!self::coincidenFilas(self::field(self::field($voucher, 'Opcionales', null), 'Opcional', []), $request['Opcionales'] ?? [], ['Id', 'Valor'])) {
+            return false;
+        }
+        if (!self::coincidenFilas(self::field(self::field($voucher, 'Tributos', null), 'Tributo', []), $request['Tributos'] ?? [], ['Id', 'Desc', 'BaseImp', 'Alic', 'Importe'])) {
+            return false;
+        }
         return self::ivaCoincide(self::field($voucher, 'Iva', null), $request['Iva'] ?? []);
+    }
+
+    private static function coincidenFilas($actuales, array $esperadas, array $campos): bool
+    {
+        $normalizar = static function (array $filas) use ($campos): array {
+            $resultado = [];
+            foreach ($filas as $fila) {
+                $datos = [];
+                foreach ($campos as $campo) {
+                    $valor = self::field($fila, $campo, '');
+                    if (in_array($campo, ['BaseImp', 'Alic', 'Importe'], true) && is_numeric($valor)) {
+                        $valor = number_format((float)$valor, 2, '.', '');
+                    }
+                    $datos[$campo] = (string)$valor;
+                }
+                $resultado[] = self::encode($datos);
+            }
+            sort($resultado);
+            return $resultado;
+        };
+        return $normalizar(self::listResponse($actuales)) === $normalizar($esperadas);
     }
 
     private static function ivaCoincide($voucherIva, array $requestIva): bool
@@ -1813,10 +2635,10 @@ final class FacturacionARCA
     private static function currency(string $currency): string
     {
         $normalized = self::normalize($currency);
-        if (in_array($normalized, ['$', 'peso', 'pesos', 'peso argentino', 'pesos argentinos', 'ars'], true)) {
+        if (in_array($normalized, ['$', 'peso', 'pesos', 'peso argentino', 'pesos argentinos', 'ars', 'pes'], true)) {
             return 'PES';
         }
-        if (in_array($normalized, ['dolar', 'dolares', 'dolar estadounidense', 'dolares estadounidenses', 'usd', 'u$s', 'u$d'], true)) {
+        if (in_array($normalized, ['dolar', 'dolares', 'dolar estadounidense', 'dolares estadounidenses', 'usd', 'dol', 'u$s', 'u$d'], true)) {
             return 'DOL';
         }
         throw new RuntimeException('La moneda seleccionada todavía no está habilitada para emisión ARCA.');
@@ -1870,7 +2692,7 @@ final class FacturacionARCA
 
     private static function lock(PDO $pdo, array $record): string
     {
-        if ((int)$record['tipo_comprobante'] === 19) {
+        if (in_array((int)$record['tipo_comprobante'], [19, 20, 21], true)) {
             // WSFEX comparte el Id de solicitud entre todos los puntos del CUIT.
             $record['punto_venta'] = 0;
         }
@@ -1917,7 +2739,10 @@ final class FacturacionARCA
 
     private static function homologacion(): int
     {
-        return getenv('ARCA_HOMOLOGACION') === '0' ? 0 : 1;
+        if (obtenerVariableEntorno('ARCA_HOMOLOGACION') === '0') {
+            return 0;
+        }
+        return 1;
     }
 
     /**
@@ -1929,10 +2754,10 @@ final class FacturacionARCA
      */
     private static function cuitDesarrolloForzado(): ?string
     {
-        if (getenv('APP_ENV') !== 'development' || self::homologacion() !== 1) {
+        if (obtenerVariableEntorno('APP_ENV') !== 'development' || self::homologacion() !== 1) {
             return null;
         }
-        $cuit = self::digits((string)getenv('ARCA_CUIT_HOMOLOGACION'));
+        $cuit = self::digits(obtenerVariableEntorno('ARCA_CUIT_HOMOLOGACION'));
         return $cuit !== '' && self::validCuit($cuit) ? $cuit : null;
     }
 

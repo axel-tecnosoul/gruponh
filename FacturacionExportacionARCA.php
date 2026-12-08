@@ -56,6 +56,45 @@ final class FacturacionExportacionARCA
         return (int)$resultado->FEXResultGet->Id;
     }
 
+    public function puntosVenta(): array
+    {
+        $resultado = $this->consultar('FEXGetPARAM_PtoVenta');
+        $filas = $resultado->FEXResultGet->ClsFEXResponse_PtoVenta ?? [];
+        if (is_object($filas)) {
+            $filas = [$filas];
+        }
+        if (!is_array($filas)) {
+            throw new RuntimeException('WSFEX no devolvió una lista válida de puntos de venta.');
+        }
+        $puntos = [];
+        foreach ($filas as $fila) {
+            if (!is_object($fila) || empty($fila->Pve_Nro)) {
+                continue;
+            }
+            $fechaBaja = trim((string)($fila->Pve_FchBaja ?? ''));
+            if (in_array(strtoupper($fechaBaja), ['NULL', '0000-00-00'], true)) {
+                $fechaBaja = '';
+            }
+            $puntos[] = [
+                'numero' => (int)$fila->Pve_Nro,
+                'emision_tipo' => 'WSFEX',
+                'bloqueado' => in_array(strtoupper(trim((string)($fila->Pve_Bloqueado ?? ''))), ['S', 'SI', '1'], true),
+                'fecha_baja' => $fechaBaja,
+            ];
+        }
+        return $puntos;
+    }
+
+    public function comprobarPermisos(array $permisos): void
+    {
+        foreach ($permisos as $permiso) {
+            $resultado = $this->consultar('FEXCheck_Permiso', ['ID_Permiso' => $permiso['numero'], 'Dst_merc' => (int)$permiso['pais']]);
+            if (($resultado->FEXResultGet->Status ?? '') !== 'OK') {
+                throw new RuntimeException('ARCA no confirmó el permiso de embarque ' . $permiso['numero'] . ' para el destino indicado.');
+            }
+        }
+    }
+
     public function GetVoucherInfo(int $numero, int $punto, int $tipo): ?object
     {
         try {
@@ -110,6 +149,7 @@ final class FacturacionExportacionARCA
             'paises' => ['FEXGetPARAM_DST_pais', 'ClsFEXResponse_DST_pais', 'DST_Codigo', 'DST_Ds'],
             'unidades' => ['FEXGetPARAM_UMed', 'ClsFEXResponse_UMed', 'Umed_Id', 'Umed_Ds'],
             'incoterms' => ['FEXGetPARAM_Incoterms', 'ClsFEXResponse_Inc', 'Inc_Id', 'Inc_Ds'],
+            'cuits_paises' => ['FEXGetPARAM_DST_CUIT', 'ClsFEXResponse_DST_cuit', 'DST_CUIT', 'DST_Ds'],
         ];
         $catalogos = [];
         foreach ($definiciones as $nombre => [$metodo, $coleccion, $codigo, $descripcion]) {
@@ -138,6 +178,9 @@ final class FacturacionExportacionARCA
                 }
                 $valorCodigo = trim((string)$fila->{$codigo});
                 if ($valorCodigo === '') {
+                    continue;
+                }
+                if ($nombre === 'unidades' && $valorCodigo === '99') {
                     continue;
                 }
                 $valorDescripcion = '';
@@ -182,6 +225,19 @@ final class FacturacionExportacionARCA
         return [1 => 'Exportación definitiva de bienes', 2 => 'Servicios', 4 => 'Otros'];
     }
 
+    public static function identificacionFiscalDesdeCuenta(array $cuenta): string
+    {
+        $identificacion = $cuenta['cuit'] ?? null;
+        if (!is_string($identificacion) && !is_int($identificacion)) {
+            throw new RuntimeException('Complete la identificación tributaria del cliente en la configuración de su cuenta antes de crear la factura de exportación.');
+        }
+        $identificacion = trim((string)$identificacion);
+        if ($identificacion === '' || preg_match('/^0+$/D', $identificacion) || mb_strlen($identificacion) > 50) {
+            throw new RuntimeException('Complete una identificación tributaria válida del cliente en la configuración de su cuenta antes de crear la factura de exportación.');
+        }
+        return $identificacion;
+    }
+
     public static function opcionesPermisoEmbarque(): array
     {
         return ['S' => 'Sí', 'N' => 'No'];
@@ -209,8 +265,12 @@ final class FacturacionExportacionARCA
         ];
     }
 
-    public static function validarDatos(array $datos, bool $completos = true, string $condicionesVenta = ''): array
+    public static function validarDatos(array $datos, bool $completos = true, string $condicionesVenta = '', int $tipoComprobante = 19): array
     {
+        if (!in_array($tipoComprobante, [19, 20, 21], true)) {
+            throw new RuntimeException('El tipo de comprobante de exportación no es válido.');
+        }
+        $esFactura = $tipoComprobante === 19;
         $limpios = [];
         foreach (['tipo' => 4, 'pais' => 999, 'unidad' => 999] as $campo => $maximo) {
             $valor = $datos[$campo] ?? '';
@@ -294,22 +354,25 @@ final class FacturacionExportacionARCA
             if ($limpios['id_impositivo'] === '' && $limpios['cuit_pais'] === '') {
                 throw new RuntimeException('Complete la identificación tributaria extranjera o el CUIT del país del comprador.');
             }
-            if ($limpios['forma_pago'] === '') {
+            if ($esFactura && $limpios['forma_pago'] === '') {
                 throw new RuntimeException('Complete la forma de pago para ARCA en hasta 50 caracteres.');
             }
-            if ($reglasTipo['incoterm_obligatorio'] && $limpios['incoterm'] === '') {
+            if ($esFactura && $reglasTipo['incoterm_obligatorio'] && $limpios['incoterm'] === '') {
                 throw new RuntimeException('La exportación de bienes requiere un Incoterm.');
             }
-            if ($reglasTipo['permisos'] && $limpios['permiso_existente'] === '') {
+            if ($esFactura && $reglasTipo['permisos'] && $limpios['permiso_existente'] === '') {
                 throw new RuntimeException('Para exportar bienes, indique si dispone de permisos de embarque.');
             }
             if (!$reglasTipo['permisos'] && ($limpios['permiso_existente'] !== '' || $limpios['permisos'])) {
                 throw new RuntimeException('Los permisos de embarque solo corresponden a exportación de bienes.');
             }
-            if (($limpios['permiso_existente'] === 'S') !== (count($limpios['permisos']) > 0)) {
+            if ($esFactura && (($limpios['permiso_existente'] === 'S') !== (count($limpios['permisos']) > 0))) {
                 throw new RuntimeException('Los permisos deben completarse únicamente si indicó que dispone de ellos.');
             }
-            if ($reglasTipo['fecha_pago_obligatoria'] && $limpios['fecha_pago'] === '') {
+            if (!$esFactura && ($limpios['permiso_existente'] !== '' || $limpios['fecha_pago'] !== '')) {
+                throw new RuntimeException('Las notas E no deben informar fecha de pago ni el indicador de permisos.');
+            }
+            if ($esFactura && $reglasTipo['fecha_pago_obligatoria'] && $limpios['fecha_pago'] === '') {
                 throw new RuntimeException('La exportación de servicios u otros conceptos requiere fecha de pago.');
             }
         }
@@ -342,7 +405,8 @@ final class FacturacionExportacionARCA
         $detalle = json_decode($registro['detalle_comprobante'], true, 512, JSON_THROW_ON_ERROR);
         $receptor = json_decode($registro['datos_receptor'], true, 512, JSON_THROW_ON_ERROR);
         $condiciones = implode(', ', $detalle['condiciones_venta'] ?? []);
-        $exportacion = self::validarDatos($detalle['exportacion'] ?? [], true, $condiciones);
+        $tipoComprobante = (int)($registro['tipo_comprobante'] ?? 19);
+        $exportacion = self::validarDatos($detalle['exportacion'] ?? [], true, $condiciones, $tipoComprobante);
         $items = [];
         foreach ($detalle['items'] as $item) {
             $unidad = self::validarUnidadItem($item['unidad_medida_exportacion'] ?? $exportacion['unidad']);
@@ -387,7 +451,7 @@ final class FacturacionExportacionARCA
         }
         $solicitud = [
             'Id' => $idSolicitud, 'Fecha_cbte' => str_replace('-', '', $registro['fecha_comprobante']),
-            'Cbte_Tipo' => 19, 'Punto_vta' => (int)$registro['punto_venta'], 'Cbte_nro' => $numero,
+            'Cbte_Tipo' => $tipoComprobante, 'Punto_vta' => (int)$registro['punto_venta'], 'Cbte_nro' => $numero,
             'Tipo_expo' => $exportacion['tipo'], 'Permiso_existente' => $exportacion['permiso_existente'],
             'Dst_cmp' => $exportacion['pais'], 'Cliente' => $receptor['razon_social'],
             'Cuit_pais_cliente' => (int)$exportacion['cuit_pais'], 'Id_impositivo' => $exportacion['id_impositivo'],
@@ -407,6 +471,20 @@ final class FacturacionExportacionARCA
             $solicitud['Permisos']['Permiso'] = [];
             foreach ($exportacion['permisos'] as $permiso) {
                 $solicitud['Permisos']['Permiso'][] = ['Id_permiso' => $permiso['numero'], 'Dst_merc' => $permiso['pais']];
+            }
+        }
+        if ($tipoComprobante !== 19) {
+            $asociados = $detalle['comprobantes_asociados'] ?? [];
+            if (!$asociados) {
+                throw new RuntimeException('La nota E debe asociarse a una factura de exportación autorizada.');
+            }
+            $solicitud['Cmps_asoc']['Cmp_asoc'] = [];
+            foreach ($asociados as $asociado) {
+                $solicitud['Cmps_asoc']['Cmp_asoc'][] = [
+                    'Cbte_tipo' => (int)$asociado['tipo'],
+                    'Cbte_punto_vta' => (int)$asociado['punto_venta'],
+                    'Cbte_nro' => (int)$asociado['numero'],
+                ];
             }
         }
         if (!empty($detalle['actividad_arca_id'])) {
@@ -434,6 +512,9 @@ final class FacturacionExportacionARCA
         if (is_object($recibidos)) {
             $recibidos = [$recibidos];
         }
+        if (!is_array($recibidos)) {
+            return false;
+        }
         if (count($recibidos) !== count($solicitud['Items']['Item'])) {
             return false;
         }
@@ -453,6 +534,9 @@ final class FacturacionExportacionARCA
         if (is_object($permisos)) {
             $permisos = [$permisos];
         }
+        if (!is_array($permisos)) {
+            return false;
+        }
         $normalizarPermisos = static function (array $filas): array {
             $normalizados = [];
             foreach ($filas as $fila) {
@@ -463,6 +547,25 @@ final class FacturacionExportacionARCA
             return $normalizados;
         };
         if ($normalizarPermisos($permisos) !== $normalizarPermisos($solicitud['Permisos']['Permiso'] ?? [])) {
+            return false;
+        }
+        $asociados = $comprobante->Cmps_asoc->Cmp_asoc ?? [];
+        if (is_object($asociados)) {
+            $asociados = [$asociados];
+        }
+        if (!is_array($asociados)) {
+            return false;
+        }
+        $normalizarAsociados = static function (array $filas): array {
+            $normalizados = [];
+            foreach ($filas as $fila) {
+                $fila = (array)$fila;
+                $normalizados[] = (int)($fila['Cbte_tipo'] ?? 0) . '|' . (int)($fila['Cbte_punto_vta'] ?? 0) . '|' . (int)($fila['Cbte_nro'] ?? 0);
+            }
+            sort($normalizados);
+            return $normalizados;
+        };
+        if ($normalizarAsociados($asociados) !== $normalizarAsociados($solicitud['Cmps_asoc']['Cmp_asoc'] ?? [])) {
             return false;
         }
         return (string)($comprobante->Resultado ?? '') === 'A';

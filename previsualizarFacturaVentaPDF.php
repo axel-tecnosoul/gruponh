@@ -213,7 +213,6 @@ try {
     $basesPorAlicuota = [];
     $importeExento = 0.0;
     $importeNoGravado = 0.0;
-    $receiverExempt = (int)$customer['id_condicion_iva'] === 5;
     foreach ($details as $item) {
         if (!is_array($item)) {
             throw new RuntimeException('Uno de los detalles de la factura no es válido.');
@@ -274,14 +273,12 @@ try {
         }
         $subtotal = round($subtotal * (1 - $discount / 100), 2);
         $rate = 0.0;
-        if (!in_array($letter, ['C', 'E'], true) && !$receiverExempt) {
+        if (!in_array($letter, ['C', 'E'], true)) {
             $rate = (float)$conceptRow['tasa_iva'];
         }
         if ($rate > 0) {
             $baseKey = number_format($rate, 4, '.', '');
             $basesPorAlicuota[$baseKey] = ($basesPorAlicuota[$baseKey] ?? 0) + (int)round($subtotal * 100);
-        } elseif (!$isExport && $receiverExempt) {
-            $importeExento += $subtotal;
         } else {
             $importeNoGravado += $subtotal;
         }

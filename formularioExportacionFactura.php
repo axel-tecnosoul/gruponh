@@ -18,8 +18,9 @@ $formatoPermisoEmbarque = FacturacionExportacionARCA::formatoPermisoEmbarque(); 
 <div id="datosExportacion" style="display:none;">
   <h6>
     Exportación
-    <button type="button" id="cargarCatalogosExportacion" class="btn btn-primary btn-sm" title="Actualizar países, unidades e Incoterms desde ARCA" aria-label="Actualizar países, unidades e Incoterms desde ARCA" aria-busy="false">
-      <i class="fa fa-refresh" aria-hidden="true"></i>
+    <button type="button" id="cargarCatalogosExportacion" class="btn btn-primary btn-sm py-0 px-2" title="Actualizar países, unidades e Incoterms desde ARCA" aria-label="Actualizar países, unidades e Incoterms desde ARCA" aria-busy="false">
+      <i class="fa fa-refresh mr-1" aria-hidden="true"></i>
+      Actualizar catálogos
     </button>
     <span id="estadoCatalogosExportacion" role="status" aria-live="polite"></span>
   </h6>
@@ -33,7 +34,12 @@ $formatoPermisoEmbarque = FacturacionExportacionARCA::formatoPermisoEmbarque(); 
       <div class="col-md-auto text-center px-3 mb-2 mb-md-0">y/o</div>
       <div class="col-md form-group mb-md-0">
         <label for="exportacion_cuit_pais">CUIT del país del comprador</label>
-        <input id="exportacion_cuit_pais" name="exportacion[cuit_pais]" type="text" maxlength="11" inputmode="numeric" pattern="[0-9]{11}" class="form-control" value="<?=escaparHtml((string)($datosExportacionFormulario['cuit_pais'] ?? ''))?>">
+        <select id="exportacion_cuit_pais" name="exportacion[cuit_pais]" class="form-control" data-catalogo-exportacion="cuits_paises">
+          <option value="">Seleccione...</option><?php
+          if (!empty($datosExportacionFormulario['cuit_pais'])) { ?>
+            <option value="<?=escaparHtml((string)$datosExportacionFormulario['cuit_pais'])?>" selected><?=escaparHtml((string)$datosExportacionFormulario['cuit_pais'])?></option><?php
+          } ?>
+        </select>
       </div>
     </div>
   </fieldset>
@@ -126,6 +132,9 @@ document.addEventListener('DOMContentLoaded', function() {
   var formaPago = document.getElementById('exportacion_forma_pago');
   var formaPagoManual = Boolean(formaPago.value);
   var identificacionesClientes = <?=json_encode($identificacionesExtranjerasClientes ?? [], JSON_FORCE_OBJECT | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
+  var paisesClientes = <?=json_encode($paisesClientesExportacion ?? [], JSON_FORCE_OBJECT | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
+  var paisComprador = document.getElementById('exportacion_pais');
+  var paisManual = Boolean(paisComprador.value) || <?=json_encode(($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST')?>;
   var identificacionFiscal = document.getElementById('exportacion_id_impositivo');
   var cuitPaisCliente = document.getElementById('exportacion_cuit_pais');
   var clienteIdentificacion = document.getElementById('id_cuenta_destino').value;
@@ -139,7 +148,10 @@ document.addEventListener('DOMContentLoaded', function() {
       cuitPaisCliente.value = '';
       identificacionManual = false;
       clienteIdentificacion = idCliente;
+      paisComprador.value = '';
+      paisManual = false;
     }
+    precargarPais(idCliente);
     if (document.getElementById('id_tipo_comprobante').value !== '19' || identificacionManual
         || identificacionFiscal.value.trim() || cuitPaisCliente.value.trim()) {
       return;
@@ -148,6 +160,26 @@ document.addEventListener('DOMContentLoaded', function() {
       identificacionFiscal.value = identificacionesClientes[idCliente];
     }
   }
+
+  function precargarPais(idCliente) {
+    if (paisManual || paisComprador.value || !paisesClientes[idCliente] || !catalogos.paises
+        || typeof Intl.DisplayNames !== 'function') {
+      return;
+    }
+    var nombre = new Intl.DisplayNames(['es'], {type: 'region'}).of(paisesClientes[idCliente]);
+    var normalizar = function(texto) {
+      return texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+    };
+    var coincidencias = catalogos.paises.filter(function(pais) {
+      return normalizar(String(pais.descripcion)) === normalizar(nombre);
+    });
+    if (coincidencias.length === 1) {
+      paisComprador.value = String(coincidencias[0].codigo);
+    }
+  }
+  paisComprador.addEventListener('change', function() {
+    paisManual = true;
+  });
 
   function sugerirFormaPago() {
     if (formaPagoManual) {
@@ -225,10 +257,27 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     var previo = select.value;
     select.replaceChildren(new Option('Seleccione...', ''));
-    filas.forEach(function(fila) {
+    var ordenAlfabetico = new Intl.Collator('es', {sensitivity: 'base', numeric: true});
+    filas.slice().sort(function(a, b) {
+      return ordenAlfabetico.compare(a.descripcion, b.descripcion);
+    }).forEach(function(fila) {
       select.add(new Option(fila.descripcion, fila.codigo));
     });
     select.value = previo;
+    prepararSelectorCatalogo(select);
+  }
+  function prepararSelectorCatalogo(select) {
+    if (!window.jQuery || !jQuery.fn.select2 || !document.documentElement.contains(select)) {
+      return;
+    }
+    var selector = jQuery(select);
+    if (!selector.hasClass('select2-hidden-accessible')) {
+      selector.select2({width: '100%', minimumResultsForSearch: 10});
+      selector.on('select2:select.catalogoExportacion select2:clear.catalogoExportacion', function() {
+        select.dispatchEvent(new Event('change', {bubbles: true}));
+      });
+    }
+    selector.trigger('change.select2');
   }
   function agregarPermiso(datos) {
     var fila = document.getElementById('plantillaPermisoExportacion').content.cloneNode(true);
@@ -249,6 +298,7 @@ document.addEventListener('DOMContentLoaded', function() {
       completarCatalogo(campo);
     });
     document.getElementById('permisosExportacion').appendChild(fila);
+    document.querySelectorAll('#permisosExportacion select').forEach(prepararSelectorCatalogo);
     indicePermiso++;
   }
   var permisos = <?=json_encode($permisosExportacion, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
@@ -272,13 +322,16 @@ document.addEventListener('DOMContentLoaded', function() {
     cargarCatalogos(false);
   });
   bloque.addEventListener('sugerir-forma-pago-exportacion', sugerirFormaPago);
-  bloque.addEventListener('change', actualizarFormulario);
-  bloque.addEventListener('input', actualizarFormulario);
+  document.getElementById('formFactura').addEventListener('change', actualizarFormulario);
+  document.getElementById('formFactura').addEventListener('input', actualizarFormulario);
   document.getElementById('fecha_emitida').addEventListener('change', actualizarFormulario);
   formaPago.addEventListener('input', function() {
     formaPagoManual = true;
   });
   [identificacionFiscal, cuitPaisCliente].forEach(function(campo) {
+    campo.addEventListener('change', function() {
+      identificacionManual = true;
+    });
     campo.addEventListener('input', function() {
       identificacionManual = true;
     });
@@ -335,6 +388,7 @@ document.addEventListener('DOMContentLoaded', function() {
       if (document.getElementById('id_empresa').value === empresaConsultada) {
         catalogos = datos;
         document.querySelectorAll('[data-catalogo-exportacion]').forEach(completarCatalogo);
+        precargarIdentificacion();
         document.dispatchEvent(new Event('catalogos-exportacion-actualizados'));
         estadoCatalogos.className = 'text-success';
         estadoCatalogos.textContent = 'Países, unidades e Incoterms actualizados desde ARCA.';

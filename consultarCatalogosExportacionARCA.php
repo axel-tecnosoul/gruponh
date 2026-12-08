@@ -35,12 +35,12 @@ try {
     }
     $pdo = Database::connect();
     $permiso = $pdo->query("SELECT id FROM acciones WHERE accion = 'Menu_Empresas' LIMIT 1")->fetchColumn();
-    if ($permiso && !tienePermiso((int)$permiso)) {
+    if ($permiso && !tienePermiso((int)$permiso) && !tienePermiso(337) && !tienePermiso(339)) {
         http_response_code(403);
         throw new RuntimeException('No tiene permiso para consultar empresas.');
     }
     $ambiente = 'homologacion';
-    if (getenv('ARCA_HOMOLOGACION') === '0') {
+    if (obtenerVariableEntorno('ARCA_HOMOLOGACION') === '0') {
         $ambiente = 'produccion';
     }
     $claveCatalogos = $ambiente . ':' . $idEmpresa;
@@ -51,7 +51,7 @@ try {
     $ahora = time();
     $vigenciaCatalogos = 86400;
     $usarCache = $actualizar !== '1' && is_array($cacheCatalogos)
-        && isset($cacheCatalogos['guardado_en'], $cacheCatalogos['datos'])
+        && isset($cacheCatalogos['guardado_en'], $cacheCatalogos['datos']['cuits_paises'])
         && is_int($cacheCatalogos['guardado_en']) && is_array($cacheCatalogos['datos'])
         && $cacheCatalogos['guardado_en'] <= $ahora
         && $ahora - $cacheCatalogos['guardado_en'] < $vigenciaCatalogos;
@@ -71,9 +71,12 @@ try {
         http_response_code(500);
     }
     $mensaje = $error->getMessage();
+    if (stripos($mensaje, 'alreadyAuthenticated') !== false || stripos($mensaje, 'ya posee un TA') !== false) {
+        $mensaje = FacturacionARCA::mensajeErrorAccesoArca($error);
+    }
     if (stripos($mensaje, 'Computador no autorizado a acceder al servicio') !== false) {
         $instruccion = 'En producción, revise la delegación de Factura Electrónica de Exportación y su asociación al computador fiscal del certificado.';
-        if (getenv('ARCA_HOMOLOGACION') !== '0') {
+        if (obtenerVariableEntorno('ARCA_HOMOLOGACION') !== '0') {
             $instruccion = 'En homologación, autorice el servicio wsfex para el certificado de pruebas desde WSASS.';
         }
         $mensaje = 'ARCA no autorizó al certificado para Factura Electrónica de Exportación (wsfex). '

@@ -1,17 +1,24 @@
 <?php
 
-// Load application environment from env.php or environment variables
+// La configuración local pertenece a cada petición; no modifica el entorno de Apache.
+$configuracionEntorno = [];
 $envFile = __DIR__ . '/env.php';
 if (file_exists($envFile)) {
-    require_once $envFile;
+    $configuracionLocal = require $envFile;
+    if (is_array($configuracionLocal)) {
+        $configuracionEntorno = $configuracionLocal;
+    }
 }
-
-if (!getenv('APP_ENV')) {
-    putenv('APP_ENV=production');
+if (!defined('CONFIGURACION_ENTORNO')) {
+    define('CONFIGURACION_ENTORNO', $configuracionEntorno);
 }
 
 if (!defined('APP_ENV')) {
-    define('APP_ENV', getenv('APP_ENV'));
+    $entornoAplicacion = $configuracionEntorno['APP_ENV'] ?? getenv('APP_ENV');
+    if (!is_string($entornoAplicacion) || $entornoAplicacion === '') {
+        $entornoAplicacion = 'production';
+    }
+    define('APP_ENV', $entornoAplicacion);
 }
 
 /*$host = "localhost";

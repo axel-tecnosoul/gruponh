@@ -5,6 +5,9 @@ require_once __DIR__ . '/FacturacionARCA.php';
 require_once 'manejarFiltros.php';
 $filters = gestionarFiltros('listarFacturasVenta');
 $arcaHabilitada = FacturacionARCA::habilitada();
+if (empty($_SESSION['csrf_factura_arca'])) {
+  $_SESSION['csrf_factura_arca'] = bin2hex(random_bytes(32));
+}
 $nro = $filters['nro'] ?? '';
 $fecha = $filters['fecha'] ?? '';
 $fechah = $filters['fechah'] ?? '';
@@ -495,7 +498,7 @@ Database::disconnect(); ?>
 
 
 
-  <div class="modal fade modal-confirmacion-tabla" id="modalEliminarDetalle" data-tabla-origen="#dataTables-example667" data-tabla-padre="#dataTables-example666" data-ruta-confirmacion="eliminarDetalleFacturaVenta.php" tabindex="-1" role="dialog" aria-labelledby="modalEliminarDetalleLabel" aria-hidden="true">
+  <div class="modal fade modal-confirmacion-tabla" id="modalEliminarDetalle" data-tabla-origen="#dataTables-example667" data-tabla-padre="#dataTables-example666" data-ruta-confirmacion="eliminarDetalleFacturaVenta.php" data-metodo-confirmacion="post" data-csrf-token="<?=escaparHtml($_SESSION['csrf_factura_arca'])?>" tabindex="-1" role="dialog" aria-labelledby="modalEliminarDetalleLabel" aria-hidden="true">
     <div class="modal-dialog" role="document">
       <div class="modal-content">
         <div class="modal-header">
@@ -817,8 +820,8 @@ Database::disconnect(); ?>
         var tipoOriginal = parseInt(selected.data('arca-tipo'), 10);
         if (selected.data('arca-estado') !== 'autorizado'
             || parseInt(selected.data('id-estado'), 10) !== 3
-            || [1, 6, 11].indexOf(tipoOriginal) === -1) {
-          alert('Solo se pueden generar notas desde una factura A, B o C definitiva y autorizada por ARCA.');
+            || <?=json_encode(array_keys(FacturacionARCA::tiposFacturaVenta()))?>.indexOf(tipoOriginal) === -1) {
+          alert('Seleccione una factura definitiva y autorizada de un tipo implementado.');
           return;
         }
         var idFactura = selected.find('td:nth-child(2)').text().trim();

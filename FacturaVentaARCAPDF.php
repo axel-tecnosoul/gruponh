@@ -82,10 +82,11 @@ final class FacturaVentaARCAPDF extends FPDF
                 $y = $this->dibujarPeriodo($y);
             }
             $y = $this->dibujarDatosCliente($y);
+            $y = $this->dibujarLeyendasComprobante($y);
             if (!empty($this->detalle['exportacion'])) {
                 $y = $this->dibujarDatosExportacion($y);
             }
-            if ($esFce) {
+            if ($esFce && !isset($this->detalle['fce']['anulacion'])) {
                 $y = $this->dibujarDatosFce($y);
             }
             $reference = trim((string)($this->detalle['proyecto'] ?? ''));
@@ -264,14 +265,18 @@ final class FacturaVentaARCAPDF extends FPDF
         // --- LADO DERECHO: FACTURA Y DATOS FISCALES ---
         $rightX = 118.0;
         $this->SetFont('Arial', 'B', 17);
-        if ($this->letra === 'E') {
-            $anchoTitulo = $this->GetStringWidth($this->texto($this->titulo));
-            if ($anchoTitulo > 78) {
-                $this->SetFont('Arial', 'B', 17 * 78 / $anchoTitulo);
-            }
+        $anchoTitulo = $this->GetStringWidth($this->texto($this->titulo));
+        if ($anchoTitulo > 78) {
+            $this->SetFont('Arial', 'B', 17 * 78 / $anchoTitulo);
         }
         $this->SetXY($rightX, $copiaLineY + 2.5);
         $this->Cell(80, 7, $this->texto($this->titulo), 0, 0, 'L');
+        $leyendaA = trim((string)($this->detalle['leyenda_factura_a'] ?? ''));
+        if ($leyendaA !== '') {
+            $this->SetFont('Arial', 'B', 7);
+            $this->SetXY($rightX, 24.5);
+            $this->Cell(80, 3, $this->texto($leyendaA), 0, 0, 'L');
+        }
 
         // Punto de Venta y Comp. Nro (rótulo en negrita, valor regular)
         $pv = str_pad((string)$this->comprobante['punto_venta'], 5, '0', STR_PAD_LEFT);
@@ -418,11 +423,13 @@ final class FacturaVentaARCAPDF extends FPDF
 
     private function dibujarPeriodo(float $y): float
     {
-        $esFce = !empty($this->detalle['fce']);
+        $esFce = !empty($this->detalle['fce']) && !isset($this->detalle['fce']['anulacion']);
         $soloVencimiento = (int)($this->comprobante['concepto'] ?? 1) === 1;
-        if ($soloVencimiento && !$esFce) return $y;
+        if ($soloVencimiento && !$esFce) {
+            return $y;
+        }
         $this->SetDrawColor(0, 0, 0);
-        $this->Rect(self::CONTENT_LEFT, $y, self::CONTENT_WIDTH, $soloVencimiento ? 8 : 8);
+        $this->Rect(self::CONTENT_LEFT, $y, self::CONTENT_WIDTH, 8);
         $this->SetXY(self::CONTENT_LEFT + 2, $y + 2);
         if (!$soloVencimiento) {
             $this->SetFont('Arial', 'B', 8);
@@ -438,13 +445,42 @@ final class FacturaVentaARCAPDF extends FPDF
             $this->Write(4, $this->texto($fechaHasta . '   '));
         }
 
-        $this->SetFont('Arial', 'B', 8);
-        $this->Write(4, $this->texto('Fecha de Vto. para el pago: '));
-        $this->SetFont('Arial', '', 8);
-        $fechaVto = $this->fecha($this->comprobante['fecha_vencimiento_pago'] ?? $this->comprobante['fecha_comprobante']);
-        $this->Write(4, $this->texto($fechaVto));
+        if (!isset($this->detalle['fce']['anulacion'])) {
+            $this->SetFont('Arial', 'B', 8);
+            $this->Write(4, $this->texto('Fecha de Vto. para el pago: '));
+            $this->SetFont('Arial', '', 8);
+            $fechaVto = $this->fecha($this->comprobante['fecha_vencimiento_pago'] ?? $this->comprobante['fecha_comprobante']);
+            $this->Write(4, $this->texto($fechaVto));
+        }
 
         return $y + 10.0;
+    }
+
+    private function dibujarLeyendasComprobante(float $y): float
+    {
+        $lineas = [];
+        $leyendaMonotributo = trim((string)($this->detalle['leyenda_monotributo'] ?? ''));
+        if ($leyendaMonotributo !== '') {
+            $lineas[] = $leyendaMonotributo;
+        }
+        if (($this->emisor['modalidad_factura_a'] ?? '') === 'cbu' && $this->letra === 'A'
+            && !empty($this->detalle['leyenda_factura_a'])) {
+            $lineas[] = 'CBU informada del emisor: ' . (string)($this->emisor['cbu'] ?? '');
+        }
+        if (isset($this->detalle['fce']['anulacion'])) {
+            $textoNota = 'Ajuste de Factura de Crédito Electrónica MiPyME.';
+            if ($this->detalle['fce']['anulacion'] === 'S') {
+                $textoNota = 'Anulación de Factura de Crédito Electrónica MiPyME rechazada por el comprador.';
+            }
+            $lineas[] = $textoNota;
+        }
+        foreach ($lineas as $linea) {
+            $this->SetFont('Arial', '', 7);
+            $this->SetXY(self::CONTENT_LEFT, $y);
+            $this->MultiCell(self::CONTENT_WIDTH, 3.7, $this->texto($linea), 1, 'L');
+            $y = $this->GetY() + 2;
+        }
+        return $y;
     }
 
     private function dibujarDatosFce(float $y): float
@@ -766,6 +802,28 @@ final class FacturaVentaARCAPDF extends FPDF
         $this->Cell(53, 5, $this->texto('Importe Otros Tributos: ' . $this->moneda), 0, 0, 'R');
         $this->SetX(109);
         $this->Cell(24, 5, $this->texto($this->dineroPlano((float)$this->comprobante['importe_tributos'])), 0, 0, 'R');
+        $transparenciaFiscal = !empty($this->detalle['transparencia_fiscal']);
+        if (!array_key_exists('transparencia_fiscal', $this->detalle)) {
+            $condicionEmisor = trim((string)($this->emisor['condicion_iva'] ?? ''));
+            $transparenciaFiscal = $this->letra === 'B' && (int)($this->receptor['condicion_iva_arca'] ?? 0) === 5
+                && $condicionEmisor !== '' && $this->normalizarCondicionIva($condicionEmisor) === 'IVA Responsable Inscripto';
+        }
+        if ($transparenciaFiscal) {
+            $otrosImpuestosNacionales = 0.0;
+            foreach ($this->tributos as $tributo) {
+                if ((int)$tributo['codigo_arca'] === 4) {
+                    $otrosImpuestosNacionales += (float)$tributo['importe'];
+                }
+            }
+            $this->SetFont('Arial', 'B', 6.5);
+            $this->SetXY(self::CONTENT_LEFT + 3, $panelTop + 20);
+            $this->MultiCell(112, 3.5, $this->texto('Régimen de Transparencia Fiscal al Consumidor Ley 27.743'), 0, 'L');
+            $this->SetFont('Arial', '', 7);
+            $this->SetX(self::CONTENT_LEFT + 3);
+            $this->Cell(112, 4, $this->texto('IVA contenido: ' . $this->moneda . ' ' . $this->dinero((float)$this->comprobante['importe_iva'])), 0, 1, 'L');
+            $this->SetX(self::CONTENT_LEFT + 3);
+            $this->Cell(112, 4, $this->texto('Otros impuestos nacionales indirectos: ' . $this->moneda . ' ' . $this->dinero($otrosImpuestosNacionales)), 0, 1, 'L');
+        }
 
         $conversionHeight = $this->dolares ? 9.0 : 0.0;
         $conversionY = $panelBottom - $conversionHeight - 1.0;
@@ -925,9 +983,6 @@ final class FacturaVentaARCAPDF extends FPDF
 
         // Declaración jurada
         $declaration = trim((string)($this->detalle['declaracion_jurada'] ?? ''));
-        if ($declaration === '' && $this->dolares && $this->letra !== 'E') {
-            $declaration = 'EL ADQUIRENTE ASUME EL COMPROMISO, EN CARÁCTER DE DECLARACION JURADA, DE NO EXPORTAR EL BIEN DURANTE EL PLAZO DE TRES 3 AÑOS CONTADOS A PARTIR DE SU ADQUISICION';
-        }
         if ($declaration !== '') {
             $this->SetFont('Arial', 'B', 5.8);
             $this->SetXY(97, 277);

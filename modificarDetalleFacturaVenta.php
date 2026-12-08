@@ -6,6 +6,36 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/FacturacionARCA.php';
+    $pdo = Database::connect();
+    try {
+        $idFactura = FacturacionARCA::facturaDesdeRegistro($pdo, 'facturas_venta_detalle', $_GET['id'] ?? null);
+        $csrfToken = FacturacionARCA::prepararEdicionFacturaVenta($pdo, $idFactura);
+        $idFactura = (int)$idFactura;
+        $_GET['id'] = (int)$_GET['id'];
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            foreach (['cantidad', 'precio'] as $campoImporte) {
+                $valorImporte = $_POST[$campoImporte] ?? null;
+                if (!is_scalar($valorImporte) || filter_var($valorImporte, FILTER_VALIDATE_FLOAT) === false
+                    || (float)$valorImporte < 0 || ($campoImporte === 'cantidad' && (float)$valorImporte == 0)) {
+                    throw new RuntimeException('La cantidad y el precio del detalle no son validos.');
+                }
+            }
+            if (!is_array($_POST['imputaciones'] ?? [])) {
+                throw new RuntimeException('Las imputaciones no son validas.');
+            }
+            $_POST['imputaciones'] = $_POST['imputaciones'] ?? [];
+            $_POST['fv'] = $idFactura;
+            $_POST['fc'] = $idFactura;
+        }
+    } catch (Throwable $error) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        http_response_code(403);
+        exit(escaparHtml($error->getMessage()));
+    }
+
     
     if (!empty($_POST)) {
         
@@ -13,31 +43,18 @@
         $pdo = Database::connect();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 	
-		$subtotal = $_POST['precio']*$_POST['cantidad'];
+		$consultaDescuento = $pdo->prepare('SELECT porcentaje_descuento FROM facturas_venta_detalle WHERE id = ?');
+		$consultaDescuento->execute([$_GET['id']]);
+		$descuento = (float)$consultaDescuento->fetchColumn();
+		$subtotal = round((float)$_POST['precio'] * (float)$_POST['cantidad'] * (1 - $descuento / 100), 2);
 		
 		$sql = "update `facturas_venta_detalle` set `id_concepto_contable` = ?, `cantidad` = ?, `precio` = ?, `subtotal` = ? where id = ?";
 		$q = $pdo->prepare($sql);		   
 		$q->execute([$_POST['id_concepto_contable'],$_POST['cantidad'],$_POST['precio'],$subtotal,$_GET['id']]);
         
-		$gravado = 0;
-		$noGravado = 0;
-		$iva = 0;
-		$total = 0;
-		
-		$sql = " SELECT `cantidad`, `precio`, `subtotal` FROM `facturas_venta_detalle` WHERE `id_factura_venta` = ".$_POST['fv'];    
-		foreach ($pdo->query($sql) as $row) {
-			$total += $row[2];
-			$noGravadoParcial = $row[1]*$row[0];
-			$noGravado += $noGravadoParcial;
-			$iva += $noGravado *0.21;
-			$gravado += $noGravado + $iva;
-		}
-		
-		$sql = "update `facturas_venta` set  `subtotal_gravado` = ?, `subtotal_no_gravado` = ?, `iva` = ?, `total` = ? where id = ?";
-		$q = $pdo->prepare($sql);		   
-		$q->execute([$gravado, $noGravado, $iva, $total, $_POST['fc']]);
-		$id = $_POST['fc'];
-		
+		FacturacionARCA::recalcularFacturaVenta($pdo, $idFactura);
+		$id = $idFactura;
+
 		$sql = "delete from facturas_venta_detalle_x_certificados_avance where id_factura_venta_detalle = ? ";
         $q = $pdo->prepare($sql);
         $q->execute([$_GET['id']]);
@@ -67,6 +84,9 @@
 		$q = $pdo->prepare($sql);
 		$q->execute(array($_SESSION['user']['id']));
 		
+        if ($pdo->inTransaction()) {
+            $pdo->commit();
+        }
         Database::disconnect();
         header("Location: listarFacturasVenta.php");
 		
@@ -117,6 +137,7 @@
                     <h5><?=$ubicacion?></h5>
                   </div>
 				<form class="form theme-form" role="form" method="post" action="modificarDetalleFacturaVenta.php?id=<?php echo $_GET['id'];?>">
+                    <input type="hidden" name="csrf_token" value="<?=escaparHtml($csrfToken)?>">
                     <div class="card-body">
                       <div class="row">
                         <div class="col">

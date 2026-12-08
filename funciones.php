@@ -2,6 +2,21 @@
 require_once("PHPMailer/class.phpmailer.php");
 require_once("PHPMailer/class.smtp.php");
 
+function obtenerVariableEntorno(string $nombre): string {
+  if (defined('CONFIGURACION_ENTORNO') && array_key_exists($nombre, CONFIGURACION_ENTORNO)) {
+    $valor = CONFIGURACION_ENTORNO[$nombre];
+    if (!is_scalar($valor)) {
+      throw new RuntimeException('La configuración de ' . $nombre . ' debe contener un valor simple.');
+    }
+    return (string)$valor;
+  }
+  $valor = getenv($nombre);
+  if ($valor === false) {
+    return '';
+  }
+  return $valor;
+}
+
 function escaparHtml(?string $valor): string {
   return htmlspecialchars($valor ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
@@ -95,7 +110,7 @@ function obtenerUrlLoginSesion(): string {
  * @return array [host, usuario, clave, from, from_name]
  */
 function getSmtpConfig(PDO $pdo): array {
-  if (getenv('APP_ENV') === 'development') {
+  if (obtenerVariableEntorno('APP_ENV') === 'development') {
     $configFile = __DIR__ . '/config.dev.php';
     if (file_exists($configFile)) {
       $config = require $configFile;
@@ -1278,6 +1293,9 @@ function esMonedaDolar($moneda): bool {
  */
 function letraComprobanteDesdeTipo($denominacion, $codigoAfip = null): string {
 	$denominacion = trim((string)$denominacion);
+	if (in_array((int)$codigoAfip, [51, 52, 53], true)) {
+		return 'A';
+	}
 	if (preg_match('/\s([ABC])$/u', $denominacion, $m)) {
 		return $m[1];
 	}
@@ -1747,6 +1765,15 @@ function obtenerImpactoModificacionConceptoEnListasCorte(PDO $pdo, int $idMateri
  */
 function clasificarTipoRegimenFacturacion($regimen, ?string $codigo = null): string {
 	if (is_array($regimen)) {
+		if (isset($regimen['tipo_regimen_bejerman'])) {
+			if ((int)$regimen['tipo_regimen_bejerman'] === 1) {
+				return 'RETENCION';
+			}
+			if ((int)$regimen['tipo_regimen_bejerman'] === 2) {
+				return 'PERCEPCION';
+			}
+			return 'OTRO';
+		}
 		$codigo = $regimen['codigo'] ?? '';
 		$regimen = $regimen['regimen'] ?? '';
 	}

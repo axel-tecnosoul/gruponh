@@ -1,31 +1,32 @@
 <?php
-require("config.php");
-if (empty($_SESSION['user'])) {
-  header("Location: index.php");
-  die("Redirecting to index.php");
-}
-require 'database.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/FacturacionARCA.php';
 
-$id = null;
-if (!empty($_GET['id'])) {
-  $id = $_REQUEST['id'];
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    header('Allow: POST');
+    exit('Metodo no permitido.');
 }
-
-if (null==$id) {
-  header("Location: listarFacturasVenta.php");
-}
-
 $pdo = Database::connect();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-
-$sql = "DELETE FROM facturas_venta_retenciones WHERE id = ?";
-$q = $pdo->prepare($sql);
-$q->execute([$id]);
-
-$sql = "update `facturas_venta` set  `otros` = `otros` - ?, `total` = `total` - ? where id = ?";
-$q = $pdo->prepare($sql);		   
-$q->execute([$_GET['monto'], $_GET['monto'], $id]);
-
-Database::disconnect();
-  
-header("Location: nuevaRetencionFacturaVenta.php?id=".$_GET["fc"]);
+try {
+    $idRegistro = $_POST['id_retencion'] ?? null;
+    $idFactura = FacturacionARCA::facturaDesdeRegistro($pdo, 'facturas_venta_retenciones', $idRegistro);
+    FacturacionARCA::prepararEdicionFacturaVenta($pdo, $idFactura);
+    $consulta = $pdo->prepare('DELETE FROM facturas_venta_retenciones WHERE id = ? AND id_factura_venta = ?');
+    $consulta->execute([(int)$idRegistro, $idFactura]);
+    FacturacionARCA::recalcularFacturaVenta($pdo, $idFactura);
+    $consulta = $pdo->prepare("INSERT INTO logs (fecha_hora, id_usuario, detalle_accion, modulo, link) VALUES (NOW(), ?, ?, 'Facturas de Venta', '')");
+    $consulta->execute([$_SESSION['user']['id'], 'Eliminacion de registro de factura de venta #' . $idFactura]);
+    $pdo->commit();
+} catch (Throwable $error) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    http_response_code(403);
+    exit(escaparHtml($error->getMessage()));
+} finally {
+    Database::disconnect();
+}
+header('Location: nuevaFacturaVenta.php?id=' . $idFactura, true, 303);
+exit;
