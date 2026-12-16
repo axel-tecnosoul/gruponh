@@ -1,0 +1,110 @@
+<?php
+declare(strict_types=1);
+
+$projectRoot = dirname(__DIR__, 2);
+require_once $projectRoot . '/config.php';
+
+if ((int)($_SESSION['user']['id_perfil'] ?? 0) !== 1) {
+    http_response_code(403);
+    exit('Acceso restringido al perfil administrador.');
+}
+
+$baseDir = dirname(__DIR__);
+$logDir = $baseDir . DIRECTORY_SEPARATOR . 'logs';
+if (!is_dir($logDir)) {
+    mkdir($logDir, 0775, true);
+}
+
+if (empty($_SESSION['csrf_migracion_erp'])) {
+    $_SESSION['csrf_migracion_erp'] = bin2hex(random_bytes(32));
+}
+$csrf = $_SESSION['csrf_migracion_erp'];
+$error = '';
+$jobId = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'validar') {
+    if (!hash_equals($csrf, (string)($_POST['csrf'] ?? ''))) {
+        http_response_code(403);
+        exit('Token CSRF inválido.');
+    }
+
+    $jobId = bin2hex(random_bytes(16));
+    $salida = $logDir . DIRECTORY_SEPARATOR . 'consola_' . $jobId . '.txt';
+    $phpCli = dirname(PHP_BINARY) . DIRECTORY_SEPARATOR . 'php.exe';
+    if (!is_file($phpCli)) {
+        $phpCli = PHP_BINARY;
+    }
+    $script = __DIR__ . DIRECTORY_SEPARATOR . 'migrar_erp.php';
+    $quote = static fn(string $value): string => '"' . str_replace('"', '\\"', $value) . '"';
+    $command = 'cmd /c start "" /B ' . $quote($phpCli)
+        . ' -d extension=zip ' . $quote($script) . ' --validar --job=' . $jobId
+        . ' > ' . $quote($salida) . ' 2>&1';
+
+    try {
+        pclose(popen($command, 'r'));
+        $_SESSION['migracion_erp_job'] = $jobId;
+    } catch (Throwable $e) {
+        $error = 'No se pudo iniciar el proceso de validación: ' . $e->getMessage();
+        $jobId = '';
+    }
+}
+
+if (isset($_GET['estado'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    $requestedJob = (string)($_GET['job'] ?? '');
+    if (!preg_match('/^[a-f0-9]{32}$/', $requestedJob)
+        || !hash_equals((string)($_SESSION['migracion_erp_job'] ?? ''), $requestedJob)) {
+        http_response_code(403);
+        echo json_encode(['error' => 'Ejecución no autorizada']);
+        exit;
+    }
+    $outputPath = $logDir . DIRECTORY_SEPARATOR . 'consola_' . $requestedJob . '.txt';
+    $text = is_file($outputPath) ? (string)file_get_contents($outputPath) : '';
+    $progressPath = $logDir . DIRECTORY_SEPARATOR . 'estado_' . $requestedJob . '.json';
+    $progress = is_file($progressPath) ? json_decode((string)file_get_contents($progressPath), true) : null;
+    $finished = is_array($progress) && str_starts_with((string)($progress['estado'] ?? ''), 'terminado');
+    echo json_encode(['finalizado' => $finished, 'salida' => $text, 'progreso' => $progress], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prevalidación ERP</title>
+  <style>
+    body{font:16px system-ui,sans-serif;max-width:980px;margin:2rem auto;padding:0 1rem;color:#222}
+    button{padding:.65rem 1rem;cursor:pointer} pre{white-space:pre-wrap;background:#f4f4f4;padding:1rem;min-height:8rem}
+    .error{color:#a00}.note{color:#555}
+  </style>
+</head>
+<body>
+  <h1>Prevalidación de migración ERP</h1>
+  <p class="note">Esta acción solo lee los Excel y genera un log. No modifica la base de datos.</p>
+  <?php if ($error !== ''): ?><p class="error"><?=htmlspecialchars($error, ENT_QUOTES, 'UTF-8')?></p><?php endif; ?>
+  <form method="post">
+    <input type="hidden" name="csrf" value="<?=htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8')?>">
+    <button type="submit" name="accion" value="validar">Validar archivos</button>
+  </form>
+  <?php if ($jobId !== ''): ?>
+    <h2>Resultado</h2>
+    <pre id="salida">Iniciando validación…</pre>
+    <script>
+      const job = <?=json_encode($jobId)?>;
+      const output = document.getElementById('salida');
+      async function consultar() {
+        const response = await fetch('?estado=1&job=' + encodeURIComponent(job), {credentials:'same-origin'});
+        const result = await response.json();
+        const progress = result.progreso || {};
+        const progressText = progress.archivo
+          ? `${progress.etapa || 'Procesando'} — ${progress.archivo} / ${progress.hoja || ''} (${progress.fila || 0}/${progress.total_filas || 0})\n`
+          : '';
+        output.textContent = (progressText + (result.salida || 'Procesando…')).slice(-16000);
+        if (!result.finalizado) setTimeout(consultar, 1500);
+      }
+      consultar();
+    </script>
+  <?php endif; ?>
+</body>
+</html>

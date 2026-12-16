@@ -1361,3 +1361,148 @@ CREATE TABLE IF NOT EXISTS arca_paises_exportacion (
     codigo SMALLINT UNSIGNED NOT NULL PRIMARY KEY,
     descripcion VARCHAR(255) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+INSERT INTO `usuarios`
+    (`usuario`, `contrasenia`, `email`, `id_perfil`, `fecha_alta`, `activo`, `anulado`)
+SELECT
+    'Desconocido', MD5(UUID()), '', p.`id`, CURRENT_DATE(), 0, 0
+FROM `perfiles` p
+WHERE p.`perfil` = 'Externo'
+  AND p.`anulado` = 0
+  AND NOT EXISTS (
+      SELECT 1
+      FROM `usuarios` u
+      WHERE TRIM(u.`usuario`) = 'Desconocido'
+  )
+LIMIT 1;
+
+SELECT u.`id`, u.`usuario`, p.`perfil`, u.`activo`, u.`anulado`
+FROM `usuarios` u
+INNER JOIN `perfiles` p ON p.`id` = u.`id_perfil`
+WHERE TRIM(u.`usuario`) = 'Desconocido';
+
+-- ---------------------------------------------------------------------------
+-- MIGRACIÓN ERP Grupo NH: esquema previo requerido por migrar_erp.php.
+-- Revisar contra la base destino y ejecutar manualmente una sola vez,
+-- con backup previo. Este agente no ejecuta estas consultas.
+-- ---------------------------------------------------------------------------
+
+-- Conservar los valores de origen que no tienen columna funcional equivalente.
+ALTER TABLE `presupuestos`
+    ADD COLUMN `emisor_origen` TEXT NULL AFTER `id_usuario`;
+
+ALTER TABLE `sitios`
+    ADD COLUMN `directorio` TEXT NULL AFTER `observaciones`,
+    ADD COLUMN `id_cliente_historico` INT NULL AFTER `id_cuenta_duenio`;
+
+ALTER TABLE `proyectos`
+    ADD COLUMN `usuario_origen` VARCHAR(199) NULL AFTER `id_usuario`,
+    ADD COLUMN `fecha_alta_o_edicion` DATETIME NULL AFTER `usuario_origen`,
+    ADD COLUMN `monto_presupuestado` DOUBLE NULL,
+    ADD COLUMN `monto_presupuestado_uss` DOUBLE NULL,
+    ADD COLUMN `monto_facturado` DOUBLE NULL,
+    ADD COLUMN `monto_facturado_uss` DOUBLE NULL,
+    ADD COLUMN `id_cliente_historico` INT NULL,
+    ADD COLUMN `directorio` TEXT NULL;
+
+ALTER TABLE `tareas`
+    ADD COLUMN `id_tarea_origen` INT NULL,
+    ADD COLUMN `id_empresa_origen` INT NULL,
+    ADD COLUMN `tarea_origen` VARCHAR(199) NULL,
+    ADD UNIQUE KEY `uq_tareas_origen_empresa_id` (`id_empresa_origen`, `id_tarea_origen`);
+
+-- Un valor ausente del ERP se guardará como NULL. Las claves foráneas se
+-- conservarán; el importador suspende su comprobación solo en su conexión.
+ALTER TABLE `presupuestos`
+    MODIFY COLUMN `id_cuenta` INT NULL,
+    MODIFY COLUMN `id_moneda` INT NULL,
+    MODIFY COLUMN `id_linea_negocio` INT NULL;
+
+ALTER TABLE `sitios`
+    MODIFY COLUMN `id_cuenta_duenio` INT NULL,
+    MODIFY COLUMN `id_pais` INT NULL,
+    MODIFY COLUMN `id_provincia` INT NULL,
+    MODIFY COLUMN `id_localidad` INT NULL;
+
+ALTER TABLE `proyectos`
+    MODIFY COLUMN `id_cliente` INT NULL,
+    MODIFY COLUMN `id_gerente` INT NULL,
+    MODIFY COLUMN `id_usuario` INT NULL,
+    MODIFY COLUMN `facturado` BOOLEAN NULL DEFAULT NULL
+      COMMENT 'Campo sin uso identificado. Se utiliza?';
+
+-- El importador crea el sector "Desconocido" y la línea "Indefinida"
+-- idempotentemente, y usa los IDs devueltos por la base; no fija esos IDs.
+
+-- Preparar catálogos que faltan en la base destino. No sobrescribir IDs existentes.
+INSERT INTO `tipos_estructura` (`id`, `tipo`)
+SELECT 7, 'FSC' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 7)
+  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'FSC');
+INSERT INTO `tipos_estructura` (`id`, `tipo`)
+SELECT 8, 'MPL' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 8)
+  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'MPL');
+INSERT INTO `tipos_estructura` (`id`, `tipo`)
+SELECT 9, 'RMNH' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 9)
+  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'RMNH');
+
+INSERT INTO `tipos_montaje` (`tipo`)
+SELECT 'Caño' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_montaje` WHERE UPPER(TRIM(`tipo`)) = 'CAÑO');
+INSERT INTO `tipos_montaje` (`tipo`)
+SELECT 'Macizo' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_montaje` WHERE UPPER(TRIM(`tipo`)) = 'MACIZO');
+
+INSERT INTO `sectores` (`sector`)
+SELECT 'Desconocido' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `sectores` WHERE UPPER(TRIM(`sector`)) = 'DESCONOCIDO');
+INSERT INTO `lineas_negocio` (`linea_negocio`)
+SELECT 'Indefinida' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `lineas_negocio` WHERE UPPER(TRIM(`linea_negocio`)) = 'INDEFINIDA');
+INSERT INTO `estados_proyecto` (`estado`)
+SELECT 'En certificación' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) = 'EN CERTIFICACIÓN');
+INSERT INTO `estados_proyecto` (`estado`)
+SELECT 'En Stock' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) = 'EN STOCK');
+
+-- Valores de TipoEstructura NHC: conservar los IDs históricos indicados.
+-- Si alguno de esos IDs ya pertenece a otro valor, revisar manualmente; no sobrescribirlo.
+INSERT INTO `tipos_estructura` (`id`, `tipo`)
+SELECT 7, 'FSC' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 7)
+  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'FSC');
+INSERT INTO `tipos_estructura` (`id`, `tipo`)
+SELECT 8, 'MPL' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 8)
+  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'MPL');
+INSERT INTO `tipos_estructura` (`id`, `tipo`)
+SELECT 9, 'RMNH' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 9)
+  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'RMNH');
+
+-- Catálogos históricos que faltan en la base destino. No fijar IDs nuevos.
+INSERT INTO `tipos_montaje` (`tipo`)
+SELECT 'Caño' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_montaje` WHERE UPPER(TRIM(`tipo`)) = 'CAÑO');
+INSERT INTO `tipos_montaje` (`tipo`)
+SELECT 'Macizo' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `tipos_montaje` WHERE UPPER(TRIM(`tipo`)) = 'MACIZO');
+
+INSERT INTO `sectores` (`sector`)
+SELECT 'Desconocido' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `sectores` WHERE UPPER(TRIM(`sector`)) = 'DESCONOCIDO');
+
+INSERT INTO `lineas_negocio` (`linea_negocio`)
+SELECT 'Indefinida' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `lineas_negocio` WHERE UPPER(TRIM(`linea_negocio`)) = 'INDEFINIDA');
+
+-- Estados del ERP que no existen todavía en estados_proyecto.
+INSERT INTO `estados_proyecto` (`estado`)
+SELECT 'En certificación' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) = 'EN CERTIFICACIÓN');
+INSERT INTO `estados_proyecto` (`estado`)
+SELECT 'En Stock' FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) = 'EN STOCK');

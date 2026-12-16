@@ -624,6 +624,32 @@ if ($vista === 'venta') {
                     </div>
                     <?php endif; ?>
 
+                    <?php if ($vista === 'venta'): ?>
+                    <div id="datosFce" class="border rounded p-3 mt-3" style="display:none;">
+                      <h6>Datos de Factura de Crédito Electrónica MiPyME</h6>
+                      <div class="form-group row">
+                        <label class="col-sm-3 col-form-label" for="fce_cbu">CBU del emisor</label>
+                        <div class="col-sm-9"><input type="text" class="form-control" id="fce_cbu" name="fce_cbu" inputmode="numeric" maxlength="22" readonly value="<?= htmlspecialchars((string)($_POST['fce_cbu'] ?? ($facturaData['fce_cbu'] ?? $empresaFceDefaults['cbu_emisor'])), ENT_QUOTES, 'UTF-8') ?>"></div>
+                      </div>
+                      <div class="form-group row">
+                        <label class="col-sm-3 col-form-label" for="fce_alias_cbu">Alias CBU</label>
+                        <div class="col-sm-9"><input type="text" class="form-control" id="fce_alias_cbu" name="fce_alias_cbu" maxlength="20" readonly value="<?= htmlspecialchars((string)($_POST['fce_alias_cbu'] ?? ($facturaData['fce_alias_cbu'] ?? $empresaFceDefaults['alias_cbu'])), ENT_QUOTES, 'UTF-8') ?>"></div>
+                      </div>
+                      <div class="form-group row mb-0">
+                        <label class="col-sm-3 col-form-label" for="fce_transferencia">Transferencia(*)</label>
+                        <div class="col-sm-9">
+                          <?php $transferenciaFce = (string)($_POST['fce_transferencia'] ?? ($facturaData['fce_transferencia'] ?? '')); ?>
+                          <select class="form-control" id="fce_transferencia" name="fce_transferencia">
+                            <option value="">Seleccione...</option>
+                            <option value="ADC" <?= $transferenciaFce === 'ADC' ? 'selected' : '' ?>>Agente de Depósito Colectivo</option>
+                            <option value="SCA" <?= $transferenciaFce === 'SCA' ? 'selected' : '' ?>>Sistema de Circulación Abierta</option>
+                          </select>
+                          <small class="form-text text-muted">CBU y alias se completan desde la configuración de la empresa.</small>
+                        </div>
+                      </div>
+                    </div>
+                    <?php endif; ?>
+
                   </div>
                 </div>
 
@@ -664,29 +690,6 @@ if ($vista === 'venta') {
                         <div class="col-sm-9 col-md-3">
                           <input type="date" class="form-control" id="fecha_vencimiento_pago" name="fecha_vencimiento_pago"
                             value="<?= htmlspecialchars((string)$fechaVencimientoFceDefault, ENT_QUOTES, 'UTF-8') ?>">
-                        </div>
-                      </div>
-                      <div id="datosFce" class="border rounded p-3 mb-3" style="display:none;">
-                        <h6>Datos de Factura de Crédito Electrónica MiPyME</h6>
-                        <div class="form-group row">
-                          <label class="col-sm-3 col-form-label" for="fce_cbu">CBU del emisor</label>
-                          <div class="col-sm-9"><input type="text" class="form-control" id="fce_cbu" name="fce_cbu" inputmode="numeric" maxlength="22" readonly value="<?= htmlspecialchars((string)($_POST['fce_cbu'] ?? ($facturaData['fce_cbu'] ?? $empresaFceDefaults['cbu_emisor'])), ENT_QUOTES, 'UTF-8') ?>"></div>
-                        </div>
-                        <div class="form-group row">
-                          <label class="col-sm-3 col-form-label" for="fce_alias_cbu">Alias CBU</label>
-                          <div class="col-sm-9"><input type="text" class="form-control" id="fce_alias_cbu" name="fce_alias_cbu" maxlength="20" readonly value="<?= htmlspecialchars((string)($_POST['fce_alias_cbu'] ?? ($facturaData['fce_alias_cbu'] ?? $empresaFceDefaults['alias_cbu'])), ENT_QUOTES, 'UTF-8') ?>"></div>
-                        </div>
-                        <div class="form-group row mb-0">
-                          <label class="col-sm-3 col-form-label" for="fce_transferencia">Transferencia(*)</label>
-                          <div class="col-sm-9">
-                            <?php $transferenciaFce = (string)($_POST['fce_transferencia'] ?? ($facturaData['fce_transferencia'] ?? '')); ?>
-                            <select class="form-control" id="fce_transferencia" name="fce_transferencia">
-                              <option value="">Seleccione...</option>
-                              <option value="ADC" <?= $transferenciaFce === 'ADC' ? 'selected' : '' ?>>Agente de Depósito Colectivo</option>
-                              <option value="SCA" <?= $transferenciaFce === 'SCA' ? 'selected' : '' ?>>Sistema de Circulación Abierta</option>
-                            </select>
-                            <small class="form-text text-muted">CBU y alias se completan desde la configuración de la empresa.</small>
-                          </div>
                         </div>
                       </div>
                     </div>

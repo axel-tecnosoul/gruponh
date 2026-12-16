@@ -460,7 +460,7 @@ final class FacturaVentaARCAPDF extends FPDF
         $this->SetXY(self::CONTENT_LEFT, $y + 5);
         $this->MultiCell(self::CONTENT_WIDTH, 4, $this->texto($line), 1, 'L');
         $nextY = $this->GetY();
-        $legend = trim((string)($fce['leyenda_sca'] ?? ''));
+        $legend = trim((string)($fce['leyenda_transferencia'] ?? ''));
         if ($legend !== '') {
             $fontSize = $this->ajustarFuenteEnLineas($this->texto($legend), self::CONTENT_WIDTH - 4, 6.5, 5);
             $this->SetFont('Arial', '', $fontSize);

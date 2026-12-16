@@ -15,6 +15,17 @@ github-deploy-key
 /migracion/
 /testingAfip.php
 
+# Datos y resultados sensibles de la migración del ERP
+/migraciones-cambio-sistema/excels/*
+!/migraciones-cambio-sistema/excels/.gitkeep
+!/migraciones-cambio-sistema/excels/.htaccess
+/migraciones-cambio-sistema/logs/*
+!/migraciones-cambio-sistema/logs/.gitkeep
+!/migraciones-cambio-sistema/logs/.htaccess
+/migraciones-cambio-sistema/reportes/*
+!/migraciones-cambio-sistema/reportes/.gitkeep
+!/migraciones-cambio-sistema/reportes/.htaccess
+
 #.env
 #.env.*
 #!.env.example

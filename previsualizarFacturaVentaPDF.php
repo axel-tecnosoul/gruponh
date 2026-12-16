@@ -148,13 +148,16 @@ try {
             || !in_array($fceTransfer, ['SCA', 'ADC'], true)) {
             throw new RuntimeException('Complete un CBU o alias CBU válido y la opción de transferencia de la Factura de Crédito Electrónica.');
         }
+        $leyendaTransferencia = $fceTransfer === 'SCA'
+            ? 'Luego de su aceptación tácita o expresa, esta Factura de Crédito Electrónica MiPyMEs será transmitida al Sistema de Circulación Abierta para Facturas de Crédito Electrónicas MiPyMEs, para su circulación y negociación, incluso en los Mercados de Valores, en este caso, a través de un Agente de Depósito Colectivo o agentes que cumplan similares funciones.'
+            : ($fceTransfer === 'ADC'
+                ? 'Luego de su aceptación tácita o expresa, esta Factura de Crédito Electrónica MiPyMEs será transmitida a un Agente de Depósito Colectivo o agentes que cumplan similares funciones, en los términos del artículo 16 de la Ley N° 27.440.'
+                : '');
         $fceData = [
             'cbu' => $fceCbu,
             'alias_cbu' => $fceAlias,
             'transferencia' => $fceTransfer,
-            'leyenda_sca' => $fceTransfer === 'SCA'
-                ? 'Luego de su aceptación tácita o expresa, esta Factura de Crédito Electrónica MiPyMEs será transmitida al Sistema de Circulación Abierta para Facturas de Crédito Electrónicas MiPyMEs, para su circulación y negociación, incluso en los Mercados de Valores, en este caso, a través de un Agente de Depósito Colectivo o agentes que cumplan similares funciones.'
-                : '',
+            'leyenda_transferencia' => $leyendaTransferencia,
         ];
     }
 
