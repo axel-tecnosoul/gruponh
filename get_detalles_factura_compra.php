@@ -1,33 +1,35 @@
 <?php
 ob_start();
-require("config.php");
+require 'config.php';
 require 'database.php';
+require 'detalleFacturaCompra.php';
 
-if (empty($_POST['id_fc'])) {
+header('Content-Type: application/json; charset=UTF-8');
+if (empty($_SESSION['user'])) {
     ob_end_clean();
-    echo json_encode([]);
+    http_response_code(401);
+    echo json_encode(['error' => 'Sesión no válida.']);
     exit;
 }
 
-$id_fc = intval($_POST['id_fc']);
-
-$pdo = Database::connect();
-$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-
-$sql = " SELECT d.`id`, COALESCE(d.descripcion, cc.descripcion, ''), d.`precio`, d.`cantidad`, d.`subtotal` FROM `facturas_compra_detalle` d inner join conceptos_contables cc on cc.id = d.id_concepto_contable WHERE d.id_factura_compra = ".$id_fc;
-$aDetalles=[];
-foreach ($pdo->query($sql) as $row) {
-	
-  $aDetalles[]=[
-    0 => $row[0],
-    1 => $row[1],
-    2 => number_format($row[2],2),
-    3 => $row[3],
-	4 => number_format($row[4],2)
-  ];
+$idFactura = filter_input(INPUT_POST, 'id_fc', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+if (!$idFactura) {
+    ob_end_clean();
+    http_response_code(400);
+    echo json_encode(['error' => 'Factura inválida.']);
+    exit;
 }
 
-Database::disconnect();
-
-ob_end_clean();
-echo json_encode($aDetalles);
+try {
+    $pdo = Database::connect();
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $detalles = obtenerDetallesFacturaCompra($pdo, $idFactura);
+    Database::disconnect();
+    ob_end_clean();
+    echo json_encode($detalles, JSON_INVALID_UTF8_SUBSTITUTE);
+} catch (Throwable $error) {
+    error_log('Error al obtener detalles de factura de compra: ' . $error->getMessage());
+    ob_end_clean();
+    http_response_code(500);
+    echo json_encode(['error' => 'No se pudieron cargar los detalles de la factura.']);
+}

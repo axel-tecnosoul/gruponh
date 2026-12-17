@@ -31,7 +31,16 @@ if (!$idFactura || $idFactura < 1) {
 $pdo = Database::connect();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 try {
-    $result = FacturacionARCA::emitir($pdo, $idFactura, (string)($_POST['clave_operacion'] ?? ''), []);
+    $claveOperacion = $_POST['clave_operacion'] ?? null;
+    $eleccionDatos = $_POST['eleccion_datos'] ?? null;
+    $huellaDatos = $_POST['huella_datos'] ?? null;
+    if (!is_string($claveOperacion) || !is_string($eleccionDatos) || !is_string($huellaDatos)) {
+        throw new RuntimeException('Vuelva al detalle de la factura para revisar sus datos antes de continuar.');
+    }
+    $result = FacturacionARCA::emitir($pdo, $idFactura, $claveOperacion, [
+        'eleccion_datos' => $eleccionDatos,
+        'huella_datos' => $huellaDatos,
+    ]);
     $_SESSION['factura_arca_mensaje'] = [
         'tipo' => $result['estado'] === 'autorizado' ? 'success' : 'warning',
         'texto' => $result['mensaje'],

@@ -1476,3 +1476,59 @@ SET @campo_regimen_sql = IF(@campo_regimen_existe = 0,
 PREPARE campo_regimen FROM @campo_regimen_sql;
 EXECUTE campo_regimen;
 DEALLOCATE PREPARE campo_regimen;
+
+-- Facturas de compra: conservar la alícuota aplicada a cada ítem.
+ALTER TABLE facturas_compra_detalle ADD COLUMN tasa_iva DECIMAL(6,2) NULL;
+
+-- Facturas de venta: conservar la alícuota aplicada a cada ítem.
+ALTER TABLE facturas_venta_detalle ADD COLUMN tasa_iva DECIMAL(6,2) NULL;
+
+-- Completar las alícuotas soportadas por el sistema, sin modificar las existentes.
+INSERT INTO tipos_iva (tasa) SELECT 0.00 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 0.00);
+INSERT INTO tipos_iva (tasa) SELECT 2.50 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 2.50);
+INSERT INTO tipos_iva (tasa) SELECT 5.00 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 5.00);
+INSERT INTO tipos_iva (tasa) SELECT 10.50 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 10.50);
+INSERT INTO tipos_iva (tasa) SELECT 21.00 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 21.00);
+INSERT INTO tipos_iva (tasa) SELECT 27.00 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 27.00);
+
+-- Verificar la definición de la columna antes de ejecutar: el esquema de referencia
+-- la define como DOUBLE NOT NULL. MODIFY debe conservar su definición vigente.
+ALTER TABLE facturas_compra_detalle
+  MODIFY COLUMN precio DOUBLE NOT NULL
+  COMMENT 'La carga actual guarda 0; los precios se almacenan por imputación. El informe de centros de costo aún consulta esta columna y puede mostrar 0.';
+
+-- Caso 5.2. Aplicar antes de habilitar reintentos con números compartidos.
+-- Mantener la garantía de un único comprobante autorizado por número y serie.
+SET @alta_columna_numero_cae := IF(EXISTS(
+    SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE()
+    AND table_name = 'comprobantes_arca' AND column_name = 'numero_comprobante_activo'
+), 'MODIFY', 'ADD');
+SET @quitar_indice_numero_anterior := IF(EXISTS(
+    SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE()
+    AND table_name = 'comprobantes_arca' AND index_name = 'uq_comprobante_fiscal'
+), ', DROP INDEX uq_comprobante_fiscal', '');
+SET @crear_indice_numero_cae := IF(EXISTS(
+    SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE()
+    AND table_name = 'comprobantes_arca' AND index_name = 'uq_comprobante_fiscal_activo'
+), '', ', ADD UNIQUE KEY uq_comprobante_fiscal_activo (homologacion, emisor_cuit, punto_venta, tipo_comprobante, numero_comprobante_activo)');
+SET @migracion_numero_cae := CONCAT(
+    'ALTER TABLE comprobantes_arca MODIFY estado ENUM(''pendiente'',''enviando'',''autorizado'',''rechazado'',''incierto'',''descartado'') NOT NULL DEFAULT ''pendiente'', ',
+    @alta_columna_numero_cae, ' numero_comprobante_activo BIGINT UNSIGNED GENERATED ALWAYS AS ',
+    '(CASE WHEN estado = ''autorizado'' THEN numero_comprobante ELSE NULL END) STORED',
+    @quitar_indice_numero_anterior, @crear_indice_numero_cae
+);
+PREPARE migracion_numero_cae FROM @migracion_numero_cae;
+EXECUTE migracion_numero_cae;
+DEALLOCATE PREPARE migracion_numero_cae;
+
+
+-- Proyectos: revisar si el campo facturado se utiliza.
+ALTER TABLE proyectos
+    MODIFY COLUMN facturado BOOLEAN NULL DEFAULT NULL
+    COMMENT 'Campo sin uso identificado. Se utiliza?';

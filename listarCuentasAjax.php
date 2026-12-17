@@ -27,7 +27,11 @@ $fields = [
 ];
 
 $where = ' 1 ';
-if (!empty($_GET['id_tipo_cuenta'])) $where .= ' and (c.id_tipo_cuenta = '.$_GET['id_tipo_cuenta'].' or c.id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta = '.$_GET['id_tipo_cuenta'].'))';
+$parametrosCuenta = [];
+if (isset($_GET['id_tipo_cuenta']) && is_string($_GET['id_tipo_cuenta']) && ctype_digit($_GET['id_tipo_cuenta']) && (int)$_GET['id_tipo_cuenta'] > 0) {
+    $where .= ' and c.id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta = ?)';
+    $parametrosCuenta[] = (int)$_GET['id_tipo_cuenta'];
+}
 if (!empty($_GET['es_recurso'])) $where .= ' and c.es_recurso = '.$_GET['es_recurso'];
 if (!empty($_GET['es_recurso']) && ($_GET['es_recurso'])==1) {
 	$where .= " AND c.es_recurso = 1 ";
@@ -51,17 +55,18 @@ $total = $countSt->fetch()['Total'];
 
 
 $queryFiltered="SELECT COUNT($fields[0]) AS recordsFiltered $from ".($where ? "WHERE $where " : '');
-$resFilterLength = $pdo->query($queryFiltered);
+$resFilterLength = $pdo->prepare($queryFiltered);
+$resFilterLength->execute($parametrosCuenta);
 $recordsFiltered = $resFilterLength->fetch()['recordsFiltered'];
 
 $campos=implode(",", $fields);
 
 $sql = "SELECT $campos $from ".($where ? "WHERE $where " : '')."$orderBy LIMIT $length OFFSET $start";
 
-$st = $pdo->query($sql);
+$st = $pdo->prepare($sql);
 
-if ($st) {
-  foreach ($pdo->query($sql) as $row) {
+if ($st->execute($parametrosCuenta)) {
+  foreach ($st as $row) {
 	
 	$recurso = "";
 	if ($row[6] == 1) {

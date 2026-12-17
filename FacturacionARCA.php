@@ -2,10 +2,16 @@
 
 require_once __DIR__ . '/database.php';
 require_once __DIR__ . '/funciones.php';
+require_once __DIR__ . '/alicuotasFactura.php';
 require_once __DIR__ . '/FacturacionExportacionARCA.php';
+require_once __DIR__ . '/datosNotaVenta.php';
+
+require_once __DIR__ . '/recuperacionFacturaARCA.php';
 
 final class FacturacionARCA
 {
+    use RecuperacionFacturaARCA;
+
     private const SDK_DIR = __DIR__ . '/vendor/afip';
     private const CONDICIONES_IVA_LOCALES = [1 => 1, 3 => 5, 5 => 4, 6 => 6, 7 => 7];
     private const FAMILIAS_COMPROBANTE = [
@@ -30,6 +36,18 @@ final class FacturacionARCA
     public static function habilitada(): bool
     {
         return obtenerVariableEntorno('FACTURACION_ARCA_HABILITADA') === '1';
+    }
+
+    public static function condicionFacturaAutorizadaSQL(string $alias): string
+    {
+        if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $alias)) {
+            throw new InvalidArgumentException('El alias de factura no es válido.');
+        }
+        $ambiente = self::homologacion();
+        return "EXISTS (SELECT 1 FROM comprobantes_arca ca_autorizado
+            WHERE ca_autorizado.id_factura_venta = $alias.id
+              AND ca_autorizado.estado = 'autorizado'
+              AND ca_autorizado.homologacion = $ambiente)";
     }
 
     public static function mensajeErrorAccesoArca(Throwable $error): string
@@ -305,7 +323,7 @@ final class FacturacionARCA
     public static function recalcularFacturaVenta(PDO $pdo, int $idFactura): void
     {
         $consulta = $pdo->prepare(
-            'SELECT d.subtotal, COALESCE(ti.tasa, 21) AS tasa, fv.id_tipo_comprobante
+            'SELECT d.subtotal, COALESCE(d.tasa_iva, ti.tasa) AS tasa, fv.id_tipo_comprobante
              FROM facturas_venta_detalle d
              INNER JOIN facturas_venta fv ON fv.id = d.id_factura_venta
              INNER JOIN conceptos_contables cc ON cc.id = d.id_concepto_contable
@@ -319,8 +337,15 @@ final class FacturacionARCA
         foreach ($consulta->fetchAll(PDO::FETCH_ASSOC) as $fila) {
             $importe = (int)round((float)$fila['subtotal'] * 100);
             $tipo = codigoArcaDesdeTipo($fila['id_tipo_comprobante']);
+            $sinIva = in_array($tipo, [11, 12, 13, 19, 20, 21, 211, 212, 213], true);
+            if (!$sinIva && $fila['tasa'] === null) {
+                throw new RuntimeException('El concepto contable no tiene una alícuota de IVA asignada.');
+            }
             $tasa = (float)$fila['tasa'];
-            if (in_array($tipo, [11, 12, 13, 19, 20, 21, 211, 212, 213], true)) {
+            if (!$sinIva && $tasa <= 0) {
+                throw new RuntimeException(mensajeAlicuotaCeroPendiente());
+            }
+            if ($sinIva) {
                 $tasa = 0;
             }
             if ($tasa > 0) {
@@ -347,6 +372,17 @@ final class FacturacionARCA
         $tipos = [];
         foreach (self::FAMILIAS_COMPROBANTE as $codigo => $familia) {
             $tipos[$codigo] = $familia['letra'];
+        }
+        return $tipos;
+    }
+
+    public static function tiposFacturaCreditoElectronica(): array
+    {
+        $tipos = [];
+        foreach (self::tiposFacturaVenta() as $codigo => $letra) {
+            if (self::datosTipoComprobante($codigo)['fce']) {
+                $tipos[$codigo] = $letra;
+            }
         }
         return $tipos;
     }
@@ -683,6 +719,55 @@ final class FacturacionARCA
         }
     }
 
+    public static function consultarReceptorFce(PDO $pdo, int $idEmpresa, int $idCliente, string $fecha, int $punto): array
+    {
+        if (!self::habilitada()) {
+            throw new RuntimeException('Las consultas ARCA están deshabilitadas.');
+        }
+        self::validDate($fecha, 'fecha de emisión');
+        $tipos = array_keys(self::tiposFacturaCreditoElectronica());
+        $marcadores = implode(',', array_fill(0, count($tipos), '?'));
+        $puntoHabilitado = $pdo->prepare(
+            "SELECT 1 FROM arca_puntos_venta p
+             INNER JOIN arca_punto_venta_tipos t ON t.id_punto_venta = p.id
+             WHERE p.id_empresa = ? AND p.numero = ? AND p.bloqueado = 0 AND p.fecha_baja IS NULL
+               AND t.codigo_tipo_comprobante IN ($marcadores) LIMIT 1"
+        );
+        $puntoHabilitado->execute(array_merge([$idEmpresa, $punto], $tipos));
+        if (!$puntoHabilitado->fetchColumn()) {
+            throw new RuntimeException('El punto de venta no tiene habilitado un tipo de factura de crédito MiPyME.');
+        }
+        $empresa = $pdo->prepare('SELECT cuit FROM empresas WHERE id = ?');
+        $empresa->execute([$idEmpresa]);
+        $cuitEmpresa = self::digits((string)$empresa->fetchColumn());
+        $cliente = $pdo->prepare('SELECT cuit FROM cuentas WHERE id = ? AND activo = 1 AND anulado = 0');
+        $cliente->execute([$idCliente]);
+        $cuitReceptor = self::digits((string)$cliente->fetchColumn());
+        if (!self::validCuit($cuitEmpresa) || !self::validCuit($cuitReceptor)) {
+            throw new RuntimeException('La empresa y el cliente deben tener CUIT válidos para consultar WSFECRED.');
+        }
+        $cuitRepresentado = self::cuitDesarrolloForzado();
+        if ($cuitRepresentado === null) {
+            $cuitRepresentado = $cuitEmpresa;
+        }
+        $ambiente = self::homologacion();
+        $conexion = self::afipClient([
+            'id_empresa' => $idEmpresa,
+            'homologacion' => $ambiente,
+            'datos_emisor' => self::encode(['cuit' => $cuitRepresentado]),
+        ]);
+        require_once __DIR__ . '/FacturaCreditoARCA.php';
+        $resultado = FacturaCreditoARCA::consultar($conexion, $cuitRepresentado, $cuitReceptor, $fecha, $ambiente === 1);
+        $resultado['cuit_receptor'] = $cuitReceptor;
+        $resultado['fecha_emision'] = $fecha;
+        $resultado['consultado_en'] = date('Y-m-d H:i:s');
+        $resultado['ambiente'] = 'producción';
+        if ($ambiente === 1) {
+            $resultado['ambiente'] = 'homologación';
+        }
+        return $resultado;
+    }
+
     public static function consultarCatalogosEmpresa(PDO $pdo, int $companyId): array
     {
         if (!self::habilitada()) {
@@ -952,6 +1037,246 @@ final class FacturacionARCA
         self::prepare($pdo, $invoice, $input);
     }
 
+    public static function compararDatosEmision(array $guardados, array $actuales): array
+    {
+        $campos = [
+            'emisor' => [
+                'razon_social' => 'Emisor: razón social',
+                'cuit' => 'Emisor: CUIT',
+                'domicilio' => 'Emisor: domicilio',
+                'email' => 'Emisor: correo electrónico',
+                'ingresos_brutos' => 'Emisor: ingresos brutos',
+                'fecha_inicio_actividades' => 'Emisor: inicio de actividades',
+                'condicion_iva' => 'Emisor: condición de IVA',
+                'condicion_iva_arca' => 'Emisor: condición de IVA ARCA',
+                'modalidad_factura_a' => 'Emisor: modalidad de factura A',
+                'cbu' => 'Emisor: CBU',
+            ],
+            'receptor' => [
+                'razon_social' => 'Cliente: razón social',
+                'cuit' => 'Cliente: CUIT',
+                'domicilio' => 'Cliente: domicilio',
+                'email' => 'Cliente: correo electrónico',
+                'condicion_iva' => 'Cliente: condición de IVA',
+                'condicion_iva_arca' => 'Cliente: condición de IVA ARCA',
+                'tipo_documento' => 'Cliente: tipo de documento',
+                'numero_documento' => 'Cliente: número de documento',
+                'id_impositivo' => 'Cliente: identificación impositiva',
+            ],
+        ];
+        $cambios = [];
+        foreach ($campos as $parte => $definiciones) {
+            if (!isset($guardados[$parte], $actuales[$parte])
+                || !is_array($guardados[$parte]) || !is_array($actuales[$parte])) {
+                throw new RuntimeException('No se pudieron comparar los datos del emisor o del cliente.');
+            }
+            foreach ($definiciones as $campo => $etiqueta) {
+                $anterior = $guardados[$parte][$campo] ?? '';
+                $actual = $actuales[$parte][$campo] ?? '';
+                if ((!is_scalar($anterior) && $anterior !== null) || (!is_scalar($actual) && $actual !== null)) {
+                    throw new RuntimeException('Los datos de comparación tienen un formato inválido.');
+                }
+                $anterior = (string)$anterior;
+                $actual = (string)$actual;
+                if ($anterior !== $actual) {
+                    $cambios[] = [
+                        'campo' => $etiqueta,
+                        'anterior' => self::formatearDatoComparacion($campo, $anterior),
+                        'actual' => self::formatearDatoComparacion($campo, $actual),
+                    ];
+                }
+            }
+        }
+        return $cambios;
+    }
+
+    private static function formatearDatoComparacion(string $campo, string $valor): string
+    {
+        if ($valor === '') {
+            return '—';
+        }
+        if ($campo === 'cuit' && preg_match('/^\d{11}$/D', $valor)) {
+            return substr($valor, 0, 2) . '-' . substr($valor, 2, 8) . '-' . substr($valor, 10, 1);
+        }
+        if ($campo === 'fecha_inicio_actividades') {
+            $fecha = DateTimeImmutable::createFromFormat('!Y-m-d', $valor);
+            if ($fecha && $fecha->format('Y-m-d') === $valor) {
+                return $fecha->format('d/m/Y');
+            }
+        }
+        return $valor;
+    }
+
+    public static function comparacionPendiente(PDO $pdo, int $idFactura): array
+    {
+        $record = self::loadByInvoice($pdo, $idFactura);
+        $invoice = self::loadInvoice($pdo, $idFactura);
+        $conflictoLocal = $record && $record['estado'] === 'rechazado'
+            && strpos((string)$record['ultimo_error'], 'Conflicto de numeración local para el comprobante propuesto ') === 0;
+        if (!$record || !$invoice || (int)$invoice['id_estado'] !== 3
+            || (int)$record['homologacion'] !== self::homologacion()
+            || ($record['estado'] !== 'pendiente' && !$conflictoLocal) || $record['numero_comprobante'] !== null) {
+            throw new RuntimeException('Solo se pueden comparar datos de un intento pendiente que no fue enviado en este ambiente.');
+        }
+        $tipo = self::datosTipoComprobante((int)$record['tipo_comprobante']);
+        $datosPreparacion = [];
+        if ($tipo['clase_nota'] !== '') {
+            $detalleNota = json_decode((string)$record['detalle_comprobante'], true, 512, JSON_THROW_ON_ERROR);
+            $revisionNota = $detalleNota['revision_nota'] ?? null;
+            if (!is_array($revisionNota) || empty($revisionNota['comprobante_origen'])
+                || !isset($revisionNota['datos_nota']) || !is_array($revisionNota['datos_nota'])) {
+                throw new RuntimeException('Esta nota anterior no conserva los datos necesarios para reconstruir su origen.');
+            }
+            $qAsociados = $pdo->prepare('SELECT id_comprobante_asociado FROM comprobantes_arca_asociados WHERE id_comprobante_arca = ? ORDER BY id');
+            $qAsociados->execute([(int)$record['id']]);
+            $datosPreparacion = [
+                'concepto_arca' => (int)$record['concepto'],
+                'fecha_servicio_desde' => $record['fecha_servicio_desde'],
+                'fecha_servicio_hasta' => $record['fecha_servicio_hasta'],
+                'fecha_vencimiento_pago' => $record['fecha_vencimiento_pago'],
+                'comprobante_origen' => $revisionNota['comprobante_origen'],
+                'comprobantes_asociados' => $qAsociados->fetchAll(PDO::FETCH_COLUMN),
+                'datos_nota' => $revisionNota['datos_nota'],
+                'fce_anulacion' => $revisionNota['fce_anulacion'] ?? null,
+            ];
+        }
+        $guardados = [
+            'emisor' => json_decode((string)$record['datos_emisor'], true, 512, JSON_THROW_ON_ERROR),
+            'receptor' => json_decode((string)$record['datos_receptor'], true, 512, JSON_THROW_ON_ERROR),
+        ];
+        self::compararDatosEmision($guardados, $guardados);
+        if (!isset($guardados['emisor']['cuit'], $guardados['receptor']['tipo_documento'],
+            $guardados['receptor']['numero_documento'], $guardados['receptor']['condicion_iva_arca'])
+            || (string)$guardados['emisor']['cuit'] !== (string)$record['emisor_cuit']
+            || (int)$guardados['receptor']['tipo_documento'] !== (int)$record['receptor_tipo_documento']
+            || (string)$guardados['receptor']['numero_documento'] !== (string)$record['receptor_numero_documento']
+            || (int)$guardados['receptor']['condicion_iva_arca'] !== (int)$record['receptor_condicion_iva']) {
+            throw new RuntimeException('Los datos fiscales guardados no coinciden con el intento de emisión.');
+        }
+        $model = null;
+        $actuales = null;
+        $cambios = [];
+        $errorActual = '';
+        try {
+            $model = self::prepare($pdo, $invoice, $datosPreparacion);
+            $actuales = ['emisor' => $model['emisor'], 'receptor' => $model['receptor']];
+            $cambios = self::compararDatosEmision($guardados, $actuales);
+        } catch (PDOException $error) {
+            throw $error;
+        } catch (RuntimeException $error) {
+            $errorActual = $error->getMessage();
+        }
+        $huella = hash('sha256', self::encode([
+            'id' => (int)$record['id'],
+            'estado' => $record['estado'],
+            'numero' => $record['numero_comprobante'],
+            'guardados' => $guardados,
+            'actuales' => $actuales,
+            'modelo' => $model,
+            'factura_actual' => $invoice,
+            'error_actual' => $errorActual,
+        ]));
+        return ['cambios' => $cambios, 'huella' => $huella, 'modelo' => $model, 'error_actual' => $errorActual];
+    }
+
+    public static function aplicarComparacionPendiente(PDO $pdo, int $idFactura, string $eleccion, string $huella): array
+    {
+        if (!in_array($eleccion, ['guardados', 'actuales'], true) || !preg_match('/^[a-f0-9]{64}$/D', $huella)) {
+            throw new RuntimeException('Seleccione cómo continuar con los datos de la factura.');
+        }
+        $record = self::loadByInvoice($pdo, $idFactura);
+        if (!$record) {
+            throw new RuntimeException('No se encontró el intento de emisión.');
+        }
+        $bloqueo = self::lock($pdo, $record);
+        $bloqueoNuevo = null;
+        try {
+            $pdo->beginTransaction();
+            try {
+                $q = $pdo->prepare('SELECT ca.id FROM comprobantes_arca ca INNER JOIN facturas_venta fv ON fv.id = ca.id_factura_venta INNER JOIN empresas e ON e.id = fv.id_empresa INNER JOIN cuentas c ON c.id = fv.id_cuenta_destino WHERE ca.id_factura_venta = ? FOR UPDATE');
+                $q->execute([$idFactura]);
+                if (!$q->fetchColumn()) {
+                    throw new RuntimeException('No se encontró el intento de emisión.');
+                }
+                $comparacion = self::comparacionPendiente($pdo, $idFactura);
+                if (!hash_equals($comparacion['huella'], $huella)) {
+                    throw new RuntimeException('Los datos cambiaron mientras se revisaban. Vuelva a abrir la factura.');
+                }
+                if ($eleccion === 'actuales' && $comparacion['error_actual'] !== '') {
+                    throw new RuntimeException('Los datos actuales no son válidos. Corríjalos antes de utilizarlos.');
+                }
+                $record = self::loadByInvoice($pdo, $idFactura);
+                if ($record['estado'] === 'rechazado') {
+                    $q = $pdo->prepare("UPDATE comprobantes_arca SET estado = 'pendiente' WHERE id = ? AND estado = 'rechazado' AND numero_comprobante IS NULL");
+                    $q->execute([(int)$record['id']]);
+                    if ($q->rowCount() !== 1) {
+                        throw new RuntimeException('El intento cambió de estado. Vuelva a abrir la factura.');
+                    }
+                }
+                if ($eleccion === 'actuales' && $comparacion['cambios']) {
+                    $record = self::loadByInvoice($pdo, $idFactura);
+                    $model = $comparacion['modelo'];
+                    if ((int)$record['punto_venta'] !== $model['punto_venta']
+                        || (int)$record['tipo_comprobante'] !== $model['tipo_comprobante']
+                        || (string)$record['fecha_comprobante'] !== $model['fecha_comprobante']
+                        || (string)$record['moneda'] !== $model['moneda']
+                        || (float)$record['cotizacion'] !== (float)$model['cotizacion']
+                        || (int)$record['concepto'] !== $model['concepto']
+                        || (string)($record['fecha_servicio_desde'] ?? '') !== (string)($model['fecha_servicio_desde'] ?? '')
+                        || (string)($record['fecha_servicio_hasta'] ?? '') !== (string)($model['fecha_servicio_hasta'] ?? '')
+                        || (string)($record['fecha_vencimiento_pago'] ?? '') !== (string)($model['fecha_vencimiento_pago'] ?? '')
+                        || (int)round((float)$record['importe_total'] * 100) !== $model['total_centavos']
+                        || (int)round((float)$record['importe_neto'] * 100) !== $model['neto_centavos']
+                        || (int)round((float)$record['importe_no_gravado'] * 100) !== $model['no_gravado_centavos']
+                        || (int)round((float)$record['importe_exento'] * 100) !== $model['exento_centavos']
+                        || (int)round((float)$record['importe_iva'] * 100) !== $model['iva_centavos']
+                        || (int)round((float)$record['importe_tributos'] * 100) !== $model['tributos_centavos']) {
+                        throw new RuntimeException('La factura cambió en otros datos fiscales. Revísela antes de continuar.');
+                    }
+                    $detalleGuardado = json_decode((string)$record['detalle_comprobante'], true, 512, JSON_THROW_ON_ERROR);
+                    if (!is_array($detalleGuardado)) {
+                        throw new RuntimeException('El detalle fiscal guardado no tiene un formato válido.');
+                    }
+                    $detalleActual = $model['detalle'];
+                    foreach (['leyenda_monotributo', 'leyenda_factura_a', 'transparencia_fiscal'] as $campoDerivado) {
+                        unset($detalleGuardado[$campoDerivado], $detalleActual[$campoDerivado]);
+                    }
+                    if (self::encode($detalleGuardado) !== self::encode($detalleActual)) {
+                        throw new RuntimeException('El detalle u otros datos fiscales de la factura cambiaron. Revísela antes de continuar.');
+                    }
+                    if ((string)$record['emisor_cuit'] !== (string)$model['emisor']['cuit']) {
+                        $registroNuevo = $record;
+                        $registroNuevo['emisor_cuit'] = $model['emisor']['cuit'];
+                        $bloqueoNuevo = self::lock($pdo, $registroNuevo);
+                    }
+                    $q = $pdo->prepare("UPDATE comprobantes_arca SET emisor_cuit = ?, receptor_tipo_documento = ?, receptor_numero_documento = ?, receptor_condicion_iva = ?, datos_emisor = ?, datos_receptor = ?, detalle_comprobante = ?, solicitud_arca = NULL WHERE id = ? AND estado = 'pendiente' AND numero_comprobante IS NULL");
+                    $q->execute([
+                        $model['emisor']['cuit'], $model['receptor']['tipo_documento'],
+                        $model['receptor']['numero_documento'], $model['receptor']['condicion_iva_arca'],
+                        self::encode($model['emisor']), self::encode($model['receptor']),
+                        self::encode($model['detalle']), (int)$record['id'],
+                    ]);
+                    if ($q->rowCount() !== 1) {
+                        throw new RuntimeException('El intento cambió de estado. Vuelva a abrir la factura.');
+                    }
+                }
+                $pdo->commit();
+                $record = self::loadByInvoice($pdo, $idFactura);
+                return self::conAvisoDesarrollo(self::procesarBloqueado($pdo, $record));
+            } catch (Throwable $error) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $error;
+            }
+        } finally {
+            if ($bloqueoNuevo !== null) {
+                self::unlock($pdo, $bloqueoNuevo);
+            }
+            self::unlock($pdo, $bloqueo);
+        }
+    }
+
     public static function emitir(PDO $pdo, int $idFactura, string $claveOperacion, array $input): array
     {
         if (!self::habilitada()) {
@@ -973,6 +1298,16 @@ final class FacturacionARCA
         if ($existing) {
             if (!hash_equals((string)$existing['clave_operacion'], $claveOperacion)) {
                 throw new RuntimeException('Esta factura ya tiene un intento ARCA. Consulte su estado antes de continuar.');
+            }
+            $esConflictoLocal = $existing['estado'] === 'rechazado'
+                && strpos((string)$existing['ultimo_error'], 'Conflicto de numeración local para el comprobante propuesto ') === 0;
+            if (($existing['estado'] === 'pendiente' || $esConflictoLocal) && $existing['numero_comprobante'] === null) {
+                $eleccion = $input['eleccion_datos'] ?? null;
+                $huella = $input['huella_datos'] ?? null;
+                if (!is_string($eleccion) || !is_string($huella)) {
+                    throw new RuntimeException('Vuelva al detalle de la factura para revisar sus datos antes de continuar.');
+                }
+                return self::aplicarComparacionPendiente($pdo, $idFactura, $eleccion, $huella);
             }
             return self::conAvisoDesarrollo(self::procesar($pdo, $existing));
         }
@@ -1072,7 +1407,7 @@ final class FacturacionARCA
             if ($e instanceof PDOException && (int)($e->errorInfo[1] ?? 0) === 1062) {
                 $existing = self::loadByInvoice($pdo, $idFactura);
                 if ($existing && hash_equals((string)$existing['clave_operacion'], $claveOperacion)) {
-                    return self::conAvisoDesarrollo(self::procesar($pdo, $existing));
+                    throw new RuntimeException('La factura ya tiene un intento de emisión. Abra su detalle y revise el estado antes de continuar.');
                 }
                 throw new RuntimeException(
                     $existing
@@ -1088,271 +1423,6 @@ final class FacturacionARCA
         return self::conAvisoDesarrollo(self::procesar($pdo, self::loadById($pdo, $idComprobante)));
     }
 
-    public static function conciliar(PDO $pdo, int $idFactura, ?int $idUsuario = null): array
-    {
-        if (!self::habilitada()) {
-            throw new RuntimeException('La comunicación con ARCA está deshabilitada. Active FACTURACION_ARCA_HABILITADA=1 para habilitarla.');
-        }
-        $record = self::loadByInvoice($pdo, $idFactura);
-        if (!$record) {
-            throw new RuntimeException('La factura todavía no tiene un número reservado en ARCA.');
-        }
-        if ($record['estado'] === 'autorizado') {
-            return ['estado' => 'autorizado', 'mensaje' => 'La factura ya está autorizada.', 'id' => (int)$record['id']];
-        }
-        if (!in_array($record['estado'], ['incierto', 'enviando'], true) || empty($record['numero_comprobante'])) {
-            throw new RuntimeException('Este comprobante no tiene un envío incierto para conciliar.');
-        }
-
-        $lock = self::lock($pdo, $record);
-        try {
-            $record = self::loadById($pdo, (int)$record['id']);
-            if ($record['estado'] === 'autorizado') {
-                return ['estado' => 'autorizado', 'mensaje' => 'La factura ya está autorizada en ARCA.', 'id' => (int)$record['id']];
-            }
-            return self::conciliarBloqueado($pdo, $record, $idUsuario);
-        } finally {
-            self::unlock($pdo, $lock);
-        }
-    }
-
-    public static function reintentarHomologacion(PDO $pdo, int $idFactura): array
-    {
-        if (!self::habilitada() || self::homologacion() !== 1) {
-            throw new RuntimeException('El reintento explícito solo está disponible con ARCA habilitada en homologación.');
-        }
-        $record = self::loadByInvoice($pdo, $idFactura);
-        if (!$record || (int)$record['homologacion'] !== 1) {
-            throw new RuntimeException('No se encontró un intento de homologación para esta factura.');
-        }
-        $correctableReceiverCondition = $record['estado'] === 'rechazado'
-            && strpos((string)$record['ultimo_error'], '(10242)') !== false;
-        if ((!in_array($record['estado'], ['incierto', 'enviando'], true) && !$correctableReceiverCondition)
-            || empty($record['numero_comprobante'])) {
-            throw new RuntimeException('Solo se puede reintentar un envío incierto o un rechazo 10242 corregible en homologación.');
-        }
-
-        $lock = self::lock($pdo, $record);
-        try {
-            $record = self::loadById($pdo, (int)$record['id']);
-            $correctableReceiverCondition = $record['estado'] === 'rechazado'
-                && strpos((string)$record['ultimo_error'], '(10242)') !== false;
-            if ((!in_array($record['estado'], ['incierto', 'enviando'], true) && !$correctableReceiverCondition)
-                || empty($record['numero_comprobante'])) {
-                throw new RuntimeException('El intento cambió de estado. Consulte nuevamente la factura antes de continuar.');
-            }
-
-            $number = (int)$record['numero_comprobante'];
-            $request = json_decode((string)$record['solicitud_arca'], true);
-            if ($correctableReceiverCondition) {
-                $receiverSnapshot = json_decode((string)$record['datos_receptor'], true);
-                $correctReceiverCondition = (int)($receiverSnapshot['condicion_iva_arca'] ?? 0);
-                if (!is_array($request) || $correctReceiverCondition < 1) {
-                    throw new RuntimeException('No se puede reconstruir la condición IVA del receptor desde el snapshot original.');
-                }
-                $originalRequest = $request;
-                $request['CondicionIVAReceptorId'] = $correctReceiverCondition;
-                $previousResponses = json_decode((string)$record['respuesta_arca'], true);
-                if (!is_array($previousResponses)) {
-                    $previousResponses = [];
-                }
-                $previousResponses['rechazo_10242'] = [
-                    'error' => (string)$record['ultimo_error'],
-                    'solicitud' => $originalRequest,
-                ];
-                $pdo->beginTransaction();
-                try {
-                    $q = $pdo->prepare(
-                        "UPDATE comprobantes_arca
-                         SET solicitud_arca = ?, respuesta_arca = ?, estado = 'incierto',
-                             ultimo_error = 'Reintento homologación: condición IVA ARCA recuperada del snapshot del receptor.'
-                         WHERE id = ? AND estado = 'rechazado' AND numero_comprobante = ?"
-                    );
-                    $q->execute([
-                        self::encode($request),
-                        self::encode($previousResponses),
-                        (int)$record['id'],
-                        $number,
-                    ]);
-                    if ($q->rowCount() !== 1) {
-                        throw new RuntimeException('El intento cambió de estado antes de preparar el reintento corregido.');
-                    }
-                    $pdo->commit();
-                } catch (Throwable $e) {
-                    if ($pdo->inTransaction()) {
-                        $pdo->rollBack();
-                    }
-                    throw $e;
-                }
-                $record = self::loadById($pdo, (int)$record['id']);
-            }
-
-            $solicitudValida = is_array($request);
-            if ($solicitudValida && in_array((int)$record['tipo_comprobante'], [19, 20, 21], true)) {
-                $solicitudValida = (int)($request['Punto_vta'] ?? 0) === (int)$record['punto_venta']
-                    && in_array((int)($request['Cbte_Tipo'] ?? 0), [19, 20, 21], true)
-                    && (int)($request['Cbte_nro'] ?? 0) === $number
-                    && (int)($request['Id'] ?? 0) > 0;
-            } elseif ($solicitudValida) {
-                $solicitudValida = (int)($request['PtoVta'] ?? 0) === (int)$record['punto_venta']
-                    && (int)($request['CbteTipo'] ?? 0) === (int)$record['tipo_comprobante']
-                    && (int)($request['CbteDesde'] ?? 0) === $number
-                    && (int)($request['CbteHasta'] ?? 0) === $number;
-            }
-            if (!$solicitudValida) {
-                throw new RuntimeException('La solicitud guardada no coincide con el número reservado. No se reenviará.');
-            }
-            $billing = self::billing($record);
-            try {
-                $voucher = $billing->GetVoucherInfo(
-                    $number,
-                    (int)$record['punto_venta'],
-                    (int)$record['tipo_comprobante']
-                );
-                if ($voucher) {
-                    return self::conciliarBloqueado($pdo, $record);
-                }
-            } catch (Throwable $e) {
-                self::saveError(
-                    $pdo,
-                    (int)$record['id'],
-                    'No se pudo verificar el número en ARCA antes del reintento. Sigue incierto. Detalle técnico: '
-                        . mb_substr(trim($e->getMessage()) ?: get_class($e), 0, 1000)
-                );
-                return [
-                    'estado' => 'incierto',
-                    'mensaje' => 'No se pudo verificar la numeración en ARCA. No se reintentó el envío.',
-                    'id' => (int)$record['id'],
-                ];
-            }
-
-            try {
-                $lastVoucher = (int)$billing->GetLastVoucher(
-                    (int)$record['punto_venta'],
-                    (int)$record['tipo_comprobante']
-                );
-            } catch (Throwable $e) {
-                self::saveError(
-                    $pdo,
-                    (int)$record['id'],
-                    'No se pudo consultar el último número autorizado antes del reintento. Sigue incierto. Detalle técnico: '
-                        . mb_substr(trim($e->getMessage()) ?: get_class($e), 0, 1000)
-                );
-                return [
-                    'estado' => 'incierto',
-                    'mensaje' => 'No se pudo consultar la numeración actual en ARCA. No se reintentó el envío.',
-                    'id' => (int)$record['id'],
-                ];
-            }
-            if ($lastVoucher < 0 || $lastVoucher >= 99999999 || $lastVoucher + 1 !== $number) {
-                $message = 'El último número autorizado en ARCA es ' . $lastVoucher
-                    . ' y el comprobante reservado es ' . $number
-                    . '. No se reintentó para evitar un conflicto de numeración; requiere conciliación.';
-                self::saveError($pdo, (int)$record['id'], $message);
-                return [
-                    'estado' => 'incierto',
-                    'mensaje' => $message,
-                    'id' => (int)$record['id'],
-                ];
-            }
-
-            $q = $pdo->prepare(
-                "UPDATE comprobantes_arca
-                 SET estado = 'enviando', ultimo_error = NULL, fecha_ultimo_envio = NOW()
-                 WHERE id = ? AND estado = 'incierto' AND numero_comprobante = ?"
-            );
-            $q->execute([(int)$record['id'], $number]);
-            if ($q->rowCount() !== 1) {
-                throw new RuntimeException('El intento cambió de estado antes del reenvío. No se envió a ARCA.');
-            }
-
-            try {
-                $response = $billing->CreateVoucher($request, true);
-            } catch (Throwable $e) {
-                $diagnostic = trim($e->getMessage()) ?: get_class($e);
-                $rejected = self::isExplicitArcaRejection($e);
-                self::setState(
-                    $pdo,
-                    (int)$record['id'],
-                    $rejected ? 'rechazado' : 'incierto',
-                    ($rejected
-                        ? 'ARCA rechazó el comprobante.'
-                        : 'El resultado del reintento no se pudo confirmar. Consulte ARCA antes de continuar.')
-                        . ' Detalle técnico: ' . mb_substr($diagnostic, 0, 1000)
-                );
-                return [
-                    'estado' => $rejected ? 'rechazado' : 'incierto',
-                    'mensaje' => $rejected
-                        ? 'ARCA rechazó el comprobante: ' . $diagnostic
-                        : 'El reintento quedó incierto. Se conservó el mismo número reservado; consulte ARCA.',
-                    'id' => (int)$record['id'],
-                ];
-            }
-
-            return self::handleVoucherResponse(
-                $pdo,
-                self::loadById($pdo, (int)$record['id']),
-                $response
-            );
-        } finally {
-            self::unlock($pdo, $lock);
-        }
-    }
-
-    private static function conciliarBloqueado(PDO $pdo, array $record, ?int $idUsuario = null): array
-    {
-        $billing = self::billing($record);
-        try {
-            $voucher = $billing->GetVoucherInfo(
-                (int)$record['numero_comprobante'],
-                (int)$record['punto_venta'],
-                (int)$record['tipo_comprobante']
-            );
-        } catch (Throwable $e) {
-            self::saveError($pdo, (int)$record['id'], 'Falló la consulta de conciliación ARCA. El estado sigue incierto.');
-            throw new RuntimeException('No se pudo consultar ARCA. El comprobante sigue incierto y no se volverá a enviar.', 0, $e);
-        }
-
-        if (!$voucher) {
-            self::saveError($pdo, (int)$record['id'], 'ARCA no informó el número reservado. Se requiere una nueva verificación antes de cualquier reenvío.');
-            return [
-                'estado' => 'incierto',
-                'mensaje' => 'ARCA no informa el número reservado. El intento sigue incierto; no se generó otro envío.',
-                'id' => (int)$record['id'],
-            ];
-        }
-
-        $request = json_decode((string)$record['solicitud_arca'], true);
-        if (!is_array($request) || !self::coincide($voucher, $request)) {
-            self::saveError($pdo, (int)$record['id'], 'Existe un comprobante ARCA con datos distintos. No se asociará su CAE; requiere revisión manual.');
-            return [
-                'estado' => 'incierto',
-                'mensaje' => 'El número existe en ARCA pero sus datos no coinciden. No se asociará el CAE.',
-                'id' => (int)$record['id'],
-            ];
-        }
-
-        $cae = (string)self::field($voucher, 'CodAutorizacion', self::field($voucher, 'CAE', ''));
-        if ($cae === '') {
-            self::saveError($pdo, (int)$record['id'], 'ARCA devolvió el comprobante sin CAE. Se mantiene incierto.');
-            return [
-                'estado' => 'incierto',
-                'mensaje' => 'ARCA devolvió el comprobante sin CAE. Se mantiene pendiente de conciliación.',
-                'id' => (int)$record['id'],
-            ];
-        }
-
-        self::authorize(
-            $pdo,
-            $record,
-            $cae,
-            self::dateValue(self::field($voucher, 'FchVto', self::field($voucher, 'CAEFchVto', ''))),
-            ['conciliado' => true],
-            $idUsuario
-        );
-        return ['estado' => 'autorizado', 'mensaje' => 'Se recuperó y concilió el CAE informado por ARCA.', 'id' => (int)$record['id']];
-    }
-
     private static function procesar(PDO $pdo, array $record): array
     {
         if (!$record) {
@@ -1360,19 +1430,29 @@ final class FacturacionARCA
         }
         $lock = self::lock($pdo, $record);
         try {
+            $record = self::loadById($pdo, (int)$record['id']);
+            if (!$record) {
+                throw new RuntimeException('No se encontró el intento ARCA después de obtener el bloqueo.');
+            }
             return self::procesarBloqueado($pdo, $record);
         } finally {
             self::unlock($pdo, $lock);
         }
     }
 
-    private static function procesarBloqueado(PDO $pdo, array $record): array
+    private static function procesarBloqueado(PDO $pdo, array $record, $billing = null): array
     {
         if ($record['estado'] === 'autorizado') {
             return ['estado' => 'autorizado', 'mensaje' => 'La factura ya está autorizada en ARCA.', 'id' => (int)$record['id']];
         }
         if (in_array($record['estado'], ['enviando', 'incierto'], true)) {
-            return self::conciliarBloqueado($pdo, $record);
+            if (!self::permiteRecuperar($record)) {
+                throw new RuntimeException('El intento pertenece a otro ambiente o la emisión está deshabilitada.');
+            }
+            return self::recuperarBloqueado($pdo, $record, $billing ?? self::billing($record));
+        }
+        if ($record['estado'] === 'descartado') {
+            throw new RuntimeException('Este intento fue descartado.');
         }
         if ($record['estado'] === 'rechazado') {
             $localNumberConflict = $record['numero_comprobante'] === null
@@ -1393,7 +1473,7 @@ final class FacturacionARCA
         }
 
         try {
-            $billing = self::billing($record);
+            $billing = $billing ?? self::billing($record);
             $detalle = json_decode((string)$record['detalle_comprobante'], true, 512, JSON_THROW_ON_ERROR);
             if ($billing instanceof FacturacionExportacionARCA) {
                 $billing->comprobarPermisos($detalle['exportacion']['permisos'] ?? []);
@@ -1414,7 +1494,7 @@ final class FacturacionARCA
                     }
                 }
             }
-            $lastVoucher = (int)$billing->GetLastVoucher((int)$record['punto_venta'], (int)$record['tipo_comprobante']);
+            $lastVoucher = self::ultimoNumero($billing, $record);
         } catch (Throwable $e) {
             self::saveError($pdo, (int)$record['id'], $e->getMessage());
             return [
@@ -1431,17 +1511,19 @@ final class FacturacionARCA
         }
 
         $number = $lastVoucher + 1;
-        $idSolicitudExportacion = 0;
-        if ($billing instanceof FacturacionExportacionARCA) {
-            $qUltimoId = $pdo->prepare(
-                'SELECT COALESCE(MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(solicitud_arca, "$.Id")) AS UNSIGNED)), 0)
-                 FROM comprobantes_arca WHERE homologacion = ? AND emisor_cuit = ?
-                   AND tipo_comprobante IN (19, 20, 21) AND solicitud_arca IS NOT NULL'
-            );
-            $qUltimoId->execute([(int)$record['homologacion'], $record['emisor_cuit']]);
-            $idSolicitudExportacion = max((int)$qUltimoId->fetchColumn(), $billing->ultimoIdSolicitud()) + 1;
-        }
+        $idSolicitudExportacion = self::nuevoIdExportacion($pdo, $record, $billing);
         $payload = self::payload($pdo, $record, $number, $idSolicitudExportacion);
+        $propuesto = $record;
+        $propuesto['numero_comprobante'] = $number;
+        foreach (self::pendientesDelNumero($pdo, $propuesto) as $otro) {
+            if ($otro['estado'] === 'autorizado') {
+                $mensaje = 'Conflicto de numeración local para el comprobante propuesto ' . (int)$record['punto_venta'] . '-' . $number . '.';
+                $consulta = $pdo->prepare("UPDATE comprobantes_arca SET solicitud_arca = ?, ultimo_error = ?
+                    WHERE id = ? AND estado = 'pendiente' AND numero_comprobante IS NULL");
+                $consulta->execute([self::encode($payload), $mensaje, $record['id']]);
+                return ['estado' => 'pendiente', 'mensaje' => $mensaje, 'id' => (int)$record['id']];
+            }
+        }
         $pdo->beginTransaction();
         try {
             $q = $pdo->prepare(
@@ -1469,12 +1551,12 @@ final class FacturacionARCA
                     . (int)$record['punto_venta'] . '-' . $number . '. No se envió a ARCA; requiere revisión.';
                 $q = $pdo->prepare(
                     "UPDATE comprobantes_arca
-                     SET estado = 'rechazado', solicitud_arca = ?, ultimo_error = ?
+                     SET estado = 'pendiente', solicitud_arca = ?, ultimo_error = ?
                      WHERE id = ? AND estado = 'pendiente' AND numero_comprobante IS NULL"
                 );
                 $q->execute([self::encode($payload), $message, $record['id']]);
                 return [
-                    'estado' => 'rechazado',
+                    'estado' => 'pendiente',
                     'mensaje' => $message,
                     'id' => (int)$record['id'],
                 ];
@@ -1482,33 +1564,23 @@ final class FacturacionARCA
             throw $e;
         }
 
-        try {
-            $response = $billing->CreateVoucher($payload, true);
-        } catch (Throwable $e) {
-            $diagnostic = trim($e->getMessage());
-            if ($diagnostic === '') {
-                $diagnostic = get_class($e);
-            }
-            $rejected = self::isExplicitArcaRejection($e);
-            self::setState(
-                $pdo,
-                (int)$record['id'],
-                $rejected ? 'rechazado' : 'incierto',
-                ($rejected
-                    ? 'ARCA rechazó el comprobante.'
-                    : 'El resultado del envío no se pudo confirmar. Consulte ARCA antes de reintentar.')
-                    . ' Detalle técnico: ' . mb_substr($diagnostic, 0, 1000)
-            );
-            return [
-                'estado' => $rejected ? 'rechazado' : 'incierto',
-                'mensaje' => $rejected
-                    ? 'ARCA rechazó el comprobante: ' . $diagnostic
-                    : 'No se pudo confirmar la respuesta del envío. El número quedó reservado; consulte ARCA antes de reintentar.',
-                'id' => (int)$record['id'],
-            ];
-        }
+        $record['numero_comprobante'] = $number;
+        return self::enviarSolicitudGuardada($pdo, $record, $billing, $payload);
+    }
 
-        return self::handleVoucherResponse($pdo, $record, $response);
+    private static function nuevoIdExportacion(PDO $pdo, array $record, $billing): int
+    {
+        $idSolicitudExportacion = 0;
+        if ($billing instanceof FacturacionExportacionARCA) {
+            $qUltimoId = $pdo->prepare(
+                'SELECT COALESCE(MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(solicitud_arca, "$.Id")) AS UNSIGNED)), 0)
+                 FROM comprobantes_arca WHERE homologacion = ? AND emisor_cuit = ?
+                   AND tipo_comprobante IN (19, 20, 21) AND solicitud_arca IS NOT NULL'
+            );
+            $qUltimoId->execute([(int)$record['homologacion'], $record['emisor_cuit']]);
+            $idSolicitudExportacion = max((int)$qUltimoId->fetchColumn(), $billing->ultimoIdSolicitud()) + 1;
+        }
+        return $idSolicitudExportacion;
     }
 
     private static function handleVoucherResponse(PDO $pdo, array $record, $response): array
@@ -1524,9 +1596,34 @@ final class FacturacionARCA
         ];
         if (isset($response->WSFEX)) {
             $summary['wsfex'] = $response->WSFEX;
+        } else {
+            $cabecera = self::field($response, 'FeCabResp');
+            if ((int)self::field($cabecera, 'CbteTipo') !== (int)$record['tipo_comprobante']
+                || (int)self::field($cabecera, 'PtoVta') !== (int)$record['punto_venta']
+                || (string)self::field($cabecera, 'Cuit') !== (string)$record['emisor_cuit']
+                || (int)self::field($detail, 'CbteDesde') !== (int)$record['numero_comprobante']
+                || (int)self::field($detail, 'CbteHasta') !== (int)$record['numero_comprobante']) {
+                $mensaje = 'ARCA no confirmó el resultado para el número enviado. ' . self::responseMessage($summary);
+                self::setState($pdo, (int)$record['id'], 'incierto', $mensaje, $summary);
+                return ['estado' => 'incierto', 'mensaje' => $mensaje, 'id' => (int)$record['id']];
+            }
         }
 
-        if ($cae !== '') {
+        if ($cae !== '' && $summary['resultado'] === 'A') {
+            $reproceso = self::field(self::field($response, 'FeCabResp'), 'Reproceso');
+            if (isset($response->WSFEX)) {
+                $reproceso = self::field(self::field($response->WSFEX, 'FEXResultAuth'), 'Reproceso');
+            }
+            if ($reproceso !== 'N') {
+                // Un CAE devuelto al reprocesar puede pertenecer a un intento anterior del mismo número.
+                foreach (self::pendientesDelNumero($pdo, $record) as $intento) {
+                    if ((int)$intento['id'] !== (int)$record['id']) {
+                        $mensaje = 'ARCA informó un CAE para un número con varios intentos. Consulte para identificar la factura.';
+                        self::setState($pdo, (int)$record['id'], 'incierto', $mensaje, $summary);
+                        return ['estado' => 'incierto', 'mensaje' => $mensaje, 'id' => (int)$record['id']];
+                    }
+                }
+            }
             self::authorize(
                 $pdo,
                 $record,
@@ -1538,15 +1635,16 @@ final class FacturacionARCA
         }
 
         $message = self::responseMessage($summary);
-        $state = ($errors !== null || self::field($detail, 'Resultado', '') === 'R') ? 'rechazado' : 'incierto';
+        $state = 'incierto';
+        if ($cae === '' && $summary['resultado'] === 'R' && !self::errorNumeracion($message)) {
+            $state = 'rechazado';
+        }
         self::setState($pdo, (int)$record['id'], $state, $message, $summary);
-        return [
-            'estado' => $state,
-            'mensaje' => $state === 'rechazado'
-                ? 'ARCA rechazó el comprobante: ' . $message
-                : 'ARCA no confirmó la autorización. El intento sigue incierto y no se reenviará.',
-            'id' => (int)$record['id'],
-        ];
+        $mensajeUsuario = 'ARCA no confirmó la autorización. El intento queda pendiente de confirmación.';
+        if ($state === 'rechazado') {
+            $mensajeUsuario = 'ARCA rechazó el comprobante: ' . $message;
+        }
+        return ['estado' => $state, 'mensaje' => $mensajeUsuario, 'id' => (int)$record['id']];
     }
 
     private static function prepare(PDO $pdo, array $invoice, array $input): array
@@ -1565,6 +1663,7 @@ final class FacturacionARCA
         $isFce = $datosTipo['fce'];
         $isNote = $datosTipo['clase_nota'] !== '';
         $isFceInvoice = $isFce && !$isNote;
+        $datosNotaElegidos = [];
         if ($isNote) {
             $idOrigen = filter_var($input['comprobante_origen'] ?? null, FILTER_VALIDATE_INT);
             if ($idOrigen === false || $idOrigen < 1) {
@@ -1608,6 +1707,49 @@ final class FacturacionARCA
             }
             $invoice['moneda'] = (string)$origenFiscal['moneda'];
             $invoice['cotizacion'] = (float)$origenFiscal['cotizacion'];
+            $datosNotaRecibidos = $input['datos_nota'] ?? [];
+            if (!is_array($datosNotaRecibidos)) {
+                throw new RuntimeException('Los datos elegidos para la nota no son válidos.');
+            }
+            $idsAsociados = $input['comprobantes_asociados'] ?? null;
+            if (!is_array($idsAsociados)) {
+                throw new RuntimeException('La selección de facturas asociadas no es válida.');
+            }
+            $datosAsociados = [];
+            $idsVerificados = [];
+            foreach ($idsAsociados as $idAsociado) {
+                if ((!is_string($idAsociado) && !is_int($idAsociado))
+                    || !filter_var($idAsociado, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+                    throw new RuntimeException('La selección de facturas asociadas no es válida.');
+                }
+                $idsVerificados[(int)$idAsociado] = (int)$idAsociado;
+            }
+            foreach ($idsVerificados as $idAsociado) {
+                $asociado = self::loadById($pdo, $idAsociado);
+                if (!$asociado || $asociado['estado'] !== 'autorizado') {
+                    throw new RuntimeException('Una factura asociada ya no está autorizada.');
+                }
+                $datosAsociados[] = [
+                    'emisor' => json_decode((string)$asociado['datos_emisor'], true, 512, JSON_THROW_ON_ERROR),
+                    'receptor' => json_decode((string)$asociado['datos_receptor'], true, 512, JSON_THROW_ON_ERROR),
+                ];
+            }
+            $datosNotaElegidos = resolverDatosNotaVenta($datosAsociados, $datosNotaRecibidos);
+            foreach ($datosNotaElegidos as $parte => $camposElegidos) {
+                foreach ($camposElegidos as $campo => $valor) {
+                    $campoFactura = $campo;
+                    if ($campo === 'domicilio') {
+                        $campoFactura = 'direccion';
+                    } elseif ($campo === 'ingresos_brutos') {
+                        $campoFactura = 'iibb';
+                    }
+                    if ($parte === 'emisor' && $campo === 'modalidad_factura_a') {
+                        $invoice['modalidad_factura_a'] = $valor;
+                    } else {
+                        $invoice[$parte . '_' . $campoFactura] = $valor;
+                    }
+                }
+            }
         }
         $exportData = null;
         if ($isExport) {
@@ -1857,6 +1999,7 @@ final class FacturacionARCA
                 $associatedDetails[] = [
                     'id' => (int)$associatedRow['id'],
                     'tipo' => $associatedType,
+                    'cuit' => (string)$associatedRow['emisor_cuit'],
                     'punto_venta' => (int)$associatedRow['punto_venta'],
                     'numero' => (int)$associatedRow['numero_comprobante'],
                     'fecha' => (string)$associatedRow['fecha_comprobante'],
@@ -1900,7 +2043,8 @@ final class FacturacionARCA
         $q = $pdo->prepare(
             "SELECT d.id, d.descripcion, d.ncm, d.cantidad, d.precio, d.subtotal,
                     d.porcentaje_descuento $columnaUnidadExportacion, cc.codigo AS concepto_codigo,
-                    cc.descripcion AS concepto_text, ti.tasa AS tasa_iva
+                    cc.descripcion AS concepto_text, COALESCE(d.tasa_iva, ti.tasa) AS tasa_iva,
+                    ti.tasa AS tasa_concepto
              FROM facturas_venta_detalle d
              INNER JOIN conceptos_contables cc ON cc.id = d.id_concepto_contable
              LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva
@@ -1940,13 +2084,16 @@ final class FacturacionARCA
             }
             $rate = 0.0;
             if (!$isExport && $letter !== 'C') {
+                if ($row['tasa_concepto'] === null) {
+                    throw new RuntimeException('Configure la alícuota de IVA del concepto contable antes de emitir.');
+                }
                 if ($row['tasa_iva'] === null) {
                     throw new RuntimeException('Configure la alícuota de IVA del concepto contable antes de emitir.');
                 }
                 $rate = (float)$row['tasa_iva'];
             }
             if (!$isExport && $letter !== 'C' && abs($rate) < 0.0001) {
-                throw new RuntimeException('No se puede emitir un renglón al 0% sin distinguir si es gravado, exento o no gravado. Configure su clasificación fiscal antes de emitir.');
+                throw new RuntimeException(mensajeAlicuotaCeroPendiente());
             }
             if ($isExport) {
                 $code = 0;
@@ -2139,6 +2286,13 @@ final class FacturacionARCA
         if ($letter === 'A' && in_array($receiverVat, [6, 13, 16], true)) {
             $model['detalle']['leyenda_monotributo'] = 'El crédito fiscal discriminado en el presente comprobante solo podrá ser computado a efectos del Procedimiento permanente de transición al Régimen General.';
         }
+        if ($isNote) {
+            $model['detalle']['revision_nota'] = [
+                'comprobante_origen' => (int)$idOrigen,
+                'datos_nota' => $datosNotaElegidos,
+                'fce_anulacion' => $fceData['anulacion'] ?? null,
+            ];
+        }
         if ($isExport) {
             // Valida la solicitud completa antes de guardar un definitivo, sin consultar ARCA.
             FacturacionExportacionARCA::payload([
@@ -2303,11 +2457,19 @@ final class FacturacionARCA
 
     private static function billing(array $record)
     {
+        if (isset($record['emisor_cuit'])) {
+            $emisor = json_decode((string)$record['datos_emisor'], true, 512, JSON_THROW_ON_ERROR);
+            if ((string)($emisor['cuit'] ?? '') !== (string)$record['emisor_cuit']) {
+                throw new RuntimeException('El CUIT de la solicitud guardada difiere del emisor del intento.');
+            }
+        }
         if (in_array((int)($record['tipo_comprobante'] ?? 0), [19, 20, 21], true)) {
             $issuer = json_decode((string)$record['datos_emisor'], true, 512, JSON_THROW_ON_ERROR);
             return new FacturacionExportacionARCA(self::afipClient($record), (string)$issuer['cuit']);
         }
-        return self::afipClient($record)->ElectronicBilling;
+        $cliente = self::afipClient($record);
+        require_once __DIR__ . '/ServicioFacturaNacionalARCA.php';
+        return new ServicioFacturaNacionalARCA($cliente);
     }
 
     private static function afipClient(array $record)
@@ -2439,7 +2601,10 @@ final class FacturacionARCA
         if (is_array($previousResponse)) {
             $summary = array_merge($previousResponse, $summary);
         }
-        $pdo->beginTransaction();
+        $transaccionPropia = !$pdo->inTransaction();
+        if ($transaccionPropia) {
+            $pdo->beginTransaction();
+        }
         try {
             $q = $pdo->prepare(
                 "UPDATE comprobantes_arca
@@ -2461,9 +2626,11 @@ final class FacturacionARCA
             if ($q->rowCount() !== 1 && $record['estado'] !== 'autorizado') {
                 throw new RuntimeException('El CAE recibido no pudo persistirse en la base local. Concilie el número reservado antes de continuar.');
             }
-            $pdo->commit();
+            if ($transaccionPropia) {
+                $pdo->commit();
+            }
         } catch (Throwable $e) {
-            if ($pdo->inTransaction()) {
+            if ($transaccionPropia && $pdo->inTransaction()) {
                 $pdo->rollBack();
             }
             throw $e;
@@ -2485,12 +2652,6 @@ final class FacturacionARCA
         $q->execute([mb_substr($message, 0, 4000), $id]);
     }
 
-    private static function isExplicitArcaRejection(Throwable $exception): bool
-    {
-        return $exception->getCode() > 0
-            && preg_match('/^\(\d+\)\s+/D', trim($exception->getMessage())) === 1;
-    }
-
     private static function coincide($voucher, array $request): bool
     {
         if (in_array((int)($request['Cbte_Tipo'] ?? 0), [19, 20, 21], true)) {
@@ -2499,7 +2660,9 @@ final class FacturacionARCA
         foreach ([
             'CbteTipo' => 'CbteTipo',
             'PtoVta' => 'PtoVta',
-            'CbteDesde' => 'CbteNro',
+            'CbteDesde' => 'CbteDesde',
+            'CbteHasta' => 'CbteHasta',
+            'Concepto' => 'Concepto',
             'DocTipo' => 'DocTipo',
             'DocNro' => 'DocNro',
             'CbteFch' => 'CbteFch',
@@ -2517,7 +2680,12 @@ final class FacturacionARCA
             }
         }
         foreach (['ImpTotal', 'ImpTotConc', 'ImpNeto', 'ImpOpEx', 'ImpIVA', 'ImpTrib', 'MonCotiz'] as $key) {
-            if (abs((float)self::field($voucher, $key, -999999) - (float)$request[$key]) > 0.01) {
+            $decimales = 2;
+            if ($key === 'MonCotiz') {
+                $decimales = 6;
+            }
+            $valor = self::field($voucher, $key);
+            if (!is_numeric($valor) || !isset($request[$key]) || round((float)$valor, $decimales) !== round((float)$request[$key], $decimales)) {
                 return false;
             }
         }
@@ -2528,6 +2696,9 @@ final class FacturacionARCA
             return false;
         }
         if (!self::coincidenFilas(self::field(self::field($voucher, 'Tributos', null), 'Tributo', []), $request['Tributos'] ?? [], ['Id', 'Desc', 'BaseImp', 'Alic', 'Importe'])) {
+            return false;
+        }
+        if (!self::coincidenFilas(self::field(self::field($voucher, 'Actividades'), 'Actividad', []), $request['Actividades']['Actividad'] ?? [], ['Id'])) {
             return false;
         }
         return self::ivaCoincide(self::field($voucher, 'Iva', null), $request['Iva'] ?? []);
@@ -2578,7 +2749,7 @@ final class FacturacionARCA
             return false;
         }
         foreach ($expected as $code => $amounts) {
-            if (abs($amounts[0] - $actual[$code][0]) > 0.01 || abs($amounts[1] - $actual[$code][1]) > 0.01) {
+            if (round($amounts[0], 2) !== round($actual[$code][0], 2) || round($amounts[1], 2) !== round($actual[$code][1], 2)) {
                 return false;
             }
         }
@@ -2593,6 +2764,10 @@ final class FacturacionARCA
             foreach (is_array($entries) ? $entries : [$entries] as $entry) {
                 $message = self::field($entry, 'Msg', '');
                 if ($message !== '') {
+                    $codigo = self::field($entry, 'Code');
+                    if ($codigo !== null) {
+                        $message = '(' . $codigo . ') ' . $message;
+                    }
                     $messages[] = (string)$message;
                 }
             }
@@ -2685,7 +2860,10 @@ final class FacturacionARCA
         $value = (string)$value;
         if (preg_match('/^\d{8}$/D', $value)) {
             $date = DateTime::createFromFormat('!Ymd', $value);
-            return $date ? $date->format('Y-m-d') : '';
+            if (!$date || $date->format('Ymd') !== $value) {
+                return '';
+            }
+            return $date->format('Y-m-d');
         }
         return $value;
     }
@@ -2695,6 +2873,7 @@ final class FacturacionARCA
         if (in_array((int)$record['tipo_comprobante'], [19, 20, 21], true)) {
             // WSFEX comparte el Id de solicitud entre todos los puntos del CUIT.
             $record['punto_venta'] = 0;
+            $record['tipo_comprobante'] = 19;
         }
         $resource = 'arca_' . substr(hash(
             'sha256',

@@ -20,7 +20,7 @@
     } else {
         $pdo = Database::connect();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $sql = "SELECT `id`, `id_tipo_cuenta`, `nombre`, `razon_social`, `cuit`, `contacto`, `email`, `telefono`, `id_puesto`, `codigo_postal`, `id_pais`, `id_provincia`, `id_localidad`, `observaciones`, `activo`, `es_recurso`, `anulado`, `cuenta_gestion`, `codigo_externo`, `id_condicion_iva`, `direccion` FROM `cuentas` WHERE id = ? ";
+        $sql = "SELECT `id`, `nombre`, `razon_social`, `cuit`, `contacto`, `email`, `telefono`, `id_puesto`, `codigo_postal`, `id_pais`, `id_provincia`, `id_localidad`, `observaciones`, `activo`, `es_recurso`, `anulado`, `cuenta_gestion`, `codigo_externo`, `id_condicion_iva`, `direccion` FROM `cuentas` WHERE id = ? ";
         $q = $pdo->prepare($sql);
         $q->execute([$id]);
         $data = $q->fetch(PDO::FETCH_ASSOC);
@@ -29,9 +29,6 @@
         $qTipo = $pdo->prepare("SELECT id_tipo_cuenta FROM cuentas_x_tipos_cuenta WHERE id_cuenta = ?");
         $qTipo->execute([$id]);
         $tiposDeCuenta = array_map('intval', $qTipo->fetchAll(PDO::FETCH_COLUMN));
-        if (empty($tiposDeCuenta) && !empty($data['id_tipo_cuenta'])) {
-            $tiposDeCuenta = [(int)$data['id_tipo_cuenta']];
-        }
 
         Database::disconnect();
     }

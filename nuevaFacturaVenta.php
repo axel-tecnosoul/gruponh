@@ -1,4 +1,5 @@
 <?php
+$disenoFacturaVentaAlternativo = true;
 require("config.php");
 if (empty($_SESSION['user'])) {
   header("Location: index.php");
@@ -6,6 +7,8 @@ if (empty($_SESSION['user'])) {
 }
 require 'database.php';
 require_once __DIR__ . '/FacturacionARCA.php';
+require_once __DIR__ . '/tasasFacturaVenta.php';
+require_once __DIR__ . '/alicuotasFactura.php';
 
 $csrfToken = $_SESSION['csrf_factura_arca'] ?? '';
 if ($csrfToken === '') {
@@ -264,6 +267,16 @@ if (!empty($_POST)) {
     $actividadArcaId = FacturacionARCA::validarActividadEmpresa($pdo, $idEmpresaActividad, $_POST['actividad_arca_id'] ?? null);
     $_POST['actividad_arca_id'] = $actividadArcaId;
 
+    $detalles = json_decode($_POST['detalles_json'], true, 512, JSON_THROW_ON_ERROR);
+    $idFacturaTasas = 0;
+    if ($isEditing) {
+      $idFacturaTasas = (int)$_POST['id_factura'];
+    }
+    $esFacturaSinIva = in_array(letraComprobanteDesdeTipo((string)$tipoRow['descripcion'], $codigoTipoArca), ['C', 'E'], true);
+    $tasasResueltas = resolverTasasFacturaVenta($pdo, $detalles, $idFacturaTasas, $esFacturaSinIva);
+    $tasasDetalles = $tasasResueltas['tasas'];
+    guardarAlicuotasPendientes($pdo, $tasasResueltas['asignaciones'], (int)$_SESSION['user']['id']);
+
     if ($isEditing) {
       $idFactura = (int)$_POST['id_factura'];
 
@@ -378,8 +391,6 @@ if (!empty($_POST)) {
     if ($condicionReceptor === false) {
       throw new RuntimeException('Seleccione un cliente válido para la factura.');
     }
-    $esFacturaSinIva = in_array(letraComprobanteDesdeTipo((string)$tipoRow['descripcion'], $codigoTipoArca), ['C', 'E'], true);
-    $detalles = json_decode($_POST['detalles_json'], true, 512, JSON_THROW_ON_ERROR);
 
     if (is_array($detalles)) {
       $qUnidadExportacion = null;
@@ -387,8 +398,8 @@ if (!empty($_POST)) {
         $qUnidadExportacion = $pdo->prepare('UPDATE facturas_venta_detalle SET unidad_medida_exportacion = ? WHERE id = ?');
       }
       $qDet = $pdo->prepare("INSERT INTO facturas_venta_detalle
-                                     (id_factura_venta, id_concepto_contable, descripcion, ncm, cantidad, precio, subtotal, porcentaje_descuento)
-                                     VALUES (?,?,?,?,?,?,?,?)");
+                                     (id_factura_venta, id_concepto_contable, descripcion, ncm, cantidad, precio, subtotal, porcentaje_descuento, tasa_iva)
+                                     VALUES (?,?,?,?,?,?,?,?,?)");
       $hasMontoCols = false;
       try {
         $colCheck = $pdo->query("SHOW COLUMNS FROM facturas_venta_detalle_x_certificados_avance LIKE 'cantidad'")->fetch();
@@ -403,12 +414,7 @@ if (!empty($_POST)) {
         $qImp = $pdo->prepare("INSERT INTO facturas_venta_detalle_x_certificados_avance
                                      (id_factura_venta_detalle, id_certificado_avance) VALUES (?,?)");
       }
-      $qTasa = $pdo->prepare("SELECT COALESCE(ti.tasa, 21)
-                                FROM conceptos_contables cc
-                                LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva
-                                WHERE cc.id = ?");
-
-      foreach ($detalles as $det) {
+      foreach ($detalles as $indiceDetalle => $det) {
         if (!is_array($det)) {
           throw new RuntimeException('Uno de los ítems de la factura no es válido.');
         }
@@ -464,7 +470,7 @@ if (!empty($_POST)) {
           $subtotal = round($subtotal * (1 - $porcDescuento / 100), 2);
           $precio = 0;
 
-          $qDet->execute([$idFactura, intval($det['id_concepto']), $det['descripcion'] ?? '', $ncmDetalle, $cant, $precio, $subtotal, $porcDescuento]);
+          $qDet->execute([$idFactura, intval($det['id_concepto']), $det['descripcion'] ?? '', $ncmDetalle, $cant, $precio, $subtotal, $porcDescuento, $tasasDetalles[$indiceDetalle]]);
           $idDetalle = $pdo->lastInsertId();
 
           foreach ($validos as $vImp) {
@@ -480,15 +486,17 @@ if (!empty($_POST)) {
           $precio   = floatval($det['precio']);
           $subtotal = round($cant * $precio * (1 - $porcDescuento / 100), 2);
 
-          $qDet->execute([$idFactura, intval($det['id_concepto']), $det['descripcion'] ?? '', $ncmDetalle, $cant, $precio, $subtotal, $porcDescuento]);
+          $qDet->execute([$idFactura, intval($det['id_concepto']), $det['descripcion'] ?? '', $ncmDetalle, $cant, $precio, $subtotal, $porcDescuento, $tasasDetalles[$indiceDetalle]]);
           $idDetalle = $pdo->lastInsertId();
         }
 
         if ($qUnidadExportacion !== null) {
           $qUnidadExportacion->execute([$unidadExportacion, $idDetalle]);
         }
-        $qTasa->execute([intval($det['id_concepto'])]);
-        $tasaIva = (float)$qTasa->fetchColumn();
+        $tasaIva = 0;
+        if ($tasasDetalles[$indiceDetalle] !== null) {
+          $tasaIva = $tasasDetalles[$indiceDetalle];
+        }
         if ($esFacturaSinIva) {
           $tasaIva = 0;
         }
@@ -676,7 +684,6 @@ if ($editMode && $editId) {
 
   if (!empty($facturaData['id_estado']) && ($facturaData['id_estado'] == 3 || $facturaData['pagada'] == 1 || $facturaData['exportada'] == 1)) {
     $msg = $facturaData['pagada'] == 1 ? 'pagada' : ($facturaData['exportada'] == 1 ? 'exportada' : 'definitiva');
-    echo '<script>alert("Esta factura ya fue ' . $msg . ' y no puede editarse");</script>';
     echo '<div style="text-align:center;padding:40px;color:red;font-size:18px;">Esta factura ya fue ' . $msg . ' y no puede editarse.<br><a href="listarFacturasVenta.php">Volver al listado</a></div>';
     exit;
   }
@@ -794,6 +801,7 @@ if ($editMode && $editId) {
         'precio' => (float)$row['precio'],
         'subtotal' => (float)$row['subtotal'],
         'porcentaje_descuento' => (float)($row['porcentaje_descuento'] ?? 0),
+        'tasa_iva' => $row['tasa_iva'],
         'imputaciones' => $certIdsDet,
         'imputaciones_data' => $imputacionesData,
         'imputaciones_text' => $imputacionesText

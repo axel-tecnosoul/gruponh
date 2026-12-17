@@ -25,7 +25,7 @@ if (!empty($_POST)) {
           DATE_FORMAT(c.fecha_entrega, '%d/%m/%Y') AS fecha_entrega_formatted, 
           c.fecha_emision, c.fecha_entrega, c.id_forma_pago, c.id_estado_compra, 
           c.nro_revision, c.total, c.comentarios, pe.lugar_entrega, c.adjunto_factura,
-          c.id_moneda, c.tipo_cambio_dia, c.id_tipo_iva, c.iva, c.descuento, prov.nombre AS proveedor_nombre,
+          c.id_moneda, c.tipo_cambio_dia, c.id_tipo_iva, ti.tasa AS tasa_iva, c.iva, c.descuento, prov.nombre AS proveedor_nombre,
           fp.forma_pago, ec.estado AS estado_compra, m.moneda, pd.id AS proyecto_id, pd.nombre AS proyecto_nombre,
           pd.nro AS proyecto_nro, sd.nro_sitio, sd.nro_subsitio, em.empresa, pe.id_computo
           FROM compras c 
@@ -34,6 +34,7 @@ if (!empty($_POST)) {
           LEFT JOIN formas_pago fp ON fp.id = c.id_forma_pago 
           LEFT JOIN estados_compra ec ON ec.id = c.id_estado_compra 
           LEFT JOIN monedas m ON m.id = c.id_moneda
+          LEFT JOIN tipos_iva ti ON ti.id = c.id_tipo_iva
           LEFT JOIN proyectos pd ON pd.id = pe.id_proyecto 
           LEFT JOIN sitios sd ON sd.id = pd.id_sitio 
           LEFT JOIN empresas em ON em.id = sd.id_empresa 
@@ -49,17 +50,9 @@ if (!empty($_POST)) {
 
     $moneda=$data['moneda'];
 
-    $porcentaje_iva = "0%";
-    switch ($data['id_tipo_iva']) {
-        case 2:
-            $porcentaje_iva = "10.5%";
-            break;
-        case 3:
-            $porcentaje_iva = "21%";
-            break;
-        default:
-            $porcentaje_iva = "0%";
-            break;
+    $porcentaje_iva = 'Sin alícuota';
+    if ($data['tasa_iva'] !== null) {
+      $porcentaje_iva = rtrim(rtrim(number_format((float)$data['tasa_iva'], 2, '.', ''), '0'), '.') . '%';
     }
 
     $codigoObraPartes = array_filter([

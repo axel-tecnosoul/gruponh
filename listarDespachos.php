@@ -18,8 +18,7 @@ $estadosDespacho = $pdo->query("SELECT id, estado FROM estados_despacho ORDER BY
 $clientesDespacho = $pdo->query(
   "SELECT c.id, c.nombre
    FROM cuentas c
-   WHERE (c.id_tipo_cuenta = 1
-          OR c.id IN (
+   WHERE (c.id IN (
             SELECT cxt.id_cuenta
             FROM cuentas_x_tipos_cuenta cxt
             WHERE cxt.id_tipo_cuenta = 1

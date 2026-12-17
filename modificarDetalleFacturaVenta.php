@@ -48,9 +48,9 @@
 		$descuento = (float)$consultaDescuento->fetchColumn();
 		$subtotal = round((float)$_POST['precio'] * (float)$_POST['cantidad'] * (1 - $descuento / 100), 2);
 		
-		$sql = "update `facturas_venta_detalle` set `id_concepto_contable` = ?, `cantidad` = ?, `precio` = ?, `subtotal` = ? where id = ?";
+		$sql = "UPDATE facturas_venta_detalle SET tasa_iva = CASE WHEN id_concepto_contable = ? THEN tasa_iva ELSE (SELECT ti.tasa FROM conceptos_contables cc LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva WHERE cc.id = ?) END, id_concepto_contable = ?, cantidad = ?, precio = ?, subtotal = ? WHERE id = ?";
 		$q = $pdo->prepare($sql);		   
-		$q->execute([$_POST['id_concepto_contable'],$_POST['cantidad'],$_POST['precio'],$subtotal,$_GET['id']]);
+		$q->execute([$_POST['id_concepto_contable'],$_POST['id_concepto_contable'],$_POST['id_concepto_contable'],$_POST['cantidad'],$_POST['precio'],$subtotal,$_GET['id']]);
         
 		FacturacionARCA::recalcularFacturaVenta($pdo, $idFactura);
 		$id = $idFactura;

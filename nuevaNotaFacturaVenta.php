@@ -40,7 +40,7 @@ $qOrigen = $pdo->prepare(
             ca.receptor_numero_documento, ca.receptor_tipo_documento,
             ca.receptor_condicion_iva, ca.concepto, ca.detalle_comprobante, ca.fecha_servicio_desde,
             ca.fecha_servicio_hasta, ca.fecha_vencimiento_pago,
-            ca.moneda, ca.cotizacion AS cotizacion_arca, ca.datos_receptor, ca.importe_total, ca.fecha_comprobante,
+            ca.moneda, ca.cotizacion AS cotizacion_arca, ca.datos_emisor, ca.datos_receptor, ca.importe_total, ca.fecha_comprobante,
             c.nombre AS cliente, c.razon_social AS razon_social_cliente,
             c.cuit AS cuit_cliente, c.direccion AS direccion_cliente
      FROM facturas_venta fv
@@ -65,6 +65,15 @@ $esFce = $datosTipoOrigen['fce'];
 $codigoNota = $datosTipoOrigen[$tipoNota];
 $codigosNota = [$letra => ['debito' => $datosTipoOrigen['debito'], 'credito' => $datosTipoOrigen['credito']]];
 $snapshotOrigen = json_decode((string)$origen['detalle_comprobante'], true, 512, JSON_THROW_ON_ERROR);
+$datosEmisorOrigen = json_decode((string)$origen['datos_emisor'], true, 512, JSON_THROW_ON_ERROR);
+$datosReceptorOrigen = json_decode((string)$origen['datos_receptor'], true, 512, JSON_THROW_ON_ERROR);
+if (!is_array($datosEmisorOrigen) || !is_array($datosReceptorOrigen)) {
+    throw new RuntimeException('Los datos fiscales de la factura de origen no son válidos.');
+}
+$datosNotaPost = [];
+if (is_array($_POST['datos_nota'] ?? null)) {
+    $datosNotaPost = $_POST['datos_nota'];
+}
 $datosExportacionNota = $snapshotOrigen['exportacion'] ?? [];
 if ($esExportacion) {
     $datosExportacionNota['fecha_pago'] = '';
@@ -99,7 +108,7 @@ if (!isset($tiposEncontrados[$codigoNota])) {
 function cargarComprobantesAsociablesNota(PDO $pdo, array $origen, int $tipoFactura): array {
     $q = $pdo->prepare(
         "SELECT ca.id, ca.tipo_comprobante, ca.punto_venta, ca.numero_comprobante,
-                ca.fecha_comprobante, fv.numero AS numero_local, c.nombre AS cliente
+                ca.fecha_comprobante, ca.datos_emisor, ca.datos_receptor, fv.numero AS numero_local, c.nombre AS cliente
          FROM comprobantes_arca ca
          INNER JOIN facturas_venta fv ON fv.id = ca.id_factura_venta
          INNER JOIN cuentas c ON c.id = fv.id_cuenta_destino
@@ -209,7 +218,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $ivaTotal = 0.0;
         $basesPorTasa = [];
         $qConcepto = $pdo->prepare(
-            'SELECT cc.id, cc.descripcion, COALESCE(ti.tasa, 21) AS tasa
+            'SELECT cc.id, cc.descripcion, ti.tasa AS tasa
              FROM conceptos_contables cc LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva
              WHERE cc.id = ?'
         );
@@ -235,7 +244,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Uno de los conceptos contables seleccionados ya no existe.');
             }
             $subtotal = round($cantidad * $precio, 2);
+            if (!in_array($letra, ['C', 'E'], true) && $concepto['tasa'] === null) {
+                throw new RuntimeException('El concepto contable no tiene una alícuota de IVA asignada.');
+            }
             $tasa = (float)$concepto['tasa'];
+            if (!in_array($letra, ['C', 'E'], true) && $tasa <= 0) {
+                throw new RuntimeException(mensajeAlicuotaCeroPendiente());
+            }
             if (in_array($letra, ['C', 'E'], true)) {
                 $tasa = 0;
             }
@@ -284,6 +299,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'comprobantes_asociados' => $asociados,
             'comprobante_origen' => (int)$origen['id_comprobante_arca'],
             'fce_anulacion' => $_POST['fce_anulacion'] ?? null,
+            'datos_nota' => $_POST['datos_nota'] ?? [],
         ];
 
         $pdo->beginTransaction();
@@ -554,6 +570,11 @@ Database::disconnect();
             <?php // La factura de origen se envía siempre, aunque no se busquen comprobantes adicionales. ?>
             <input type="hidden" name="comprobantes_asociados[]" value="<?=(int)$origen['id_comprobante_arca']?>">
 
+            <div id="datosDiferentesNota" class="d-none mb-4">
+              <h6>Datos de las facturas asociadas</h6>
+              <div class="form-row" id="camposDiferentesNota"></div>
+            </div>
+
             <div class="d-flex justify-content-between align-items-center mb-2">
               <h6 class="mb-0">Renglones de la nota</h6>
               <button type="button" class="btn btn-sm btn-outline-primary" id="agregarLinea">Agregar renglón</button>
@@ -630,6 +651,16 @@ Database::disconnect();
     </td>
   </tr>
 </template>
+<template id="plantillaDatoNota">
+  <div class="form-group col-md-6">
+    <label></label>
+    <input type="text" class="form-control">
+    <div class="variantes-campo mt-2">
+      <small>Valores encontrados</small>
+      <ul class="mb-0"></ul>
+    </div>
+  </div>
+</template>
 <script src="assets/js/jquery-3.2.1.min.js"></script>
 <script src="assets/js/bootstrap/popper.min.js"></script>
 <script src="assets/js/bootstrap/bootstrap.js"></script>
@@ -647,8 +678,74 @@ Database::disconnect();
     const $comprobantesBody = $('#comprobantesAsociablesBody');
     const $comprobantesEstado = $('#comprobantesAsociablesEstado');
     const tiposFactura = <?=json_encode(FacturacionARCA::tiposComprobanteEmitibles(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
+    const camposDatosNota = <?=json_encode(camposEditablesNotaVenta(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
+    const datosOrigenNota = <?=json_encode(['emisor' => $datosEmisorOrigen, 'receptor' => $datosReceptorOrigen], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+    let comprobantesDatosNota = <?=json_encode($asociables, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+    const valoresNota = <?=json_encode($datosNotaPost, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_FORCE_OBJECT | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+
+    function actualizarDatosNota() {
+      $('#camposDiferentesNota input').each(function() {
+        const parte = $(this).data('parte');
+        const campo = $(this).data('campo');
+        if (!valoresNota[parte] || typeof valoresNota[parte] !== 'object') {
+          valoresNota[parte] = {};
+        }
+        valoresNota[parte][campo] = this.value;
+      });
+      const seleccionados = new Set($comprobantesBody.find('input[name="comprobantes_asociados[]"]:checked').map(function() {
+        return String(this.value);
+      }).get());
+      const comprobantes = [datosOrigenNota];
+      comprobantesDatosNota.forEach(function(comprobante) {
+        if (!seleccionados.has(String(comprobante.id))) {
+          return;
+        }
+        try {
+          comprobantes.push({ emisor: JSON.parse(comprobante.datos_emisor), receptor: JSON.parse(comprobante.datos_receptor) });
+        } catch (error) {
+          $comprobantesEstado.text('No se pudieron leer los datos fiscales de una factura asociada.');
+        }
+      });
+      const $contenedor = $('#camposDiferentesNota').empty();
+      Object.keys(camposDatosNota).forEach(function(parte) {
+        Object.keys(camposDatosNota[parte]).forEach(function(campo) {
+          const valores = Array.from(new Set(comprobantes.map(function(comprobante) {
+            return String((comprobante[parte] || {})[campo] || '');
+          })));
+          if (valores.length < 2) {
+            return;
+          }
+          const $bloque = $($('#plantillaDatoNota')[0].content.cloneNode(true));
+          const id = 'dato_nota_' + parte + '_' + campo;
+          const $input = $bloque.find('input');
+          $bloque.find('label').attr('for', id).text(camposDatosNota[parte][campo]);
+          $input.attr({ id: id, name: 'datos_nota[' + parte + '][' + campo + ']' }).data({ parte: parte, campo: campo });
+          if (campo === 'fecha_inicio_actividades') {
+            $input.attr('type', 'date');
+          }
+          let valorInicial = valores[0];
+          if (valoresNota[parte] && typeof valoresNota[parte][campo] === 'string') {
+            valorInicial = valoresNota[parte][campo];
+          }
+          $input.val(valorInicial);
+          valores.forEach(function(valor) {
+            let etiquetaValor = valor || 'Sin dato';
+            if (campo === 'fecha_inicio_actividades' && /^\d{4}-\d{2}-\d{2}$/.test(valor)) {
+              const fecha = valor.split('-');
+              etiquetaValor = fecha[2] + '/' + fecha[1] + '/' + fecha[0];
+            }
+            const $boton = $('<button>', { type: 'button', class: 'btn btn-link btn-sm p-0 text-left', text: etiquetaValor });
+            $boton.on('click', function() { $input.val(valor).trigger('change'); });
+            $('<li>').append($boton).appendTo($bloque.find('ul'));
+          });
+          $contenedor.append($bloque);
+        });
+      });
+      $('#datosDiferentesNota').toggleClass('d-none', !$contenedor.children().length);
+    }
 
     function renderComprobantesAsociables(comprobantes) {
+      comprobantesDatosNota = comprobantes;
       $comprobantesBody.empty();
       if (!comprobantes.length) {
         $('<tr>').append($('<td>', {
@@ -656,6 +753,7 @@ Database::disconnect();
           class: 'text-muted',
           text: 'No se encontraron otras facturas autorizadas de la misma letra y CUIT receptor.'
         })).appendTo($comprobantesBody);
+        actualizarDatosNota();
         return;
       }
 
@@ -684,13 +782,18 @@ Database::disconnect();
         $('<td>').text(fecha).appendTo($row);
         $row.appendTo($comprobantesBody);
       });
+      actualizarDatosNota();
     }
+
+    $comprobantesBody.on('change', 'input[name="comprobantes_asociados[]"]', actualizarDatosNota);
+    actualizarDatosNota();
 
     $incluirOtros.on('change', function() {
       if (!this.checked) {
         $comprobantesContainer.addClass('d-none').attr('data-loaded', '0');
         $comprobantesBody.empty();
         $comprobantesEstado.text('');
+        actualizarDatosNota();
         return;
       }
 
@@ -714,9 +817,9 @@ Database::disconnect();
           $comprobantesEstado.text((data && data.error) || 'No se pudieron cargar los comprobantes.');
           return;
         }
+        $comprobantesEstado.text('');
         renderComprobantesAsociables(data);
         $comprobantesContainer.attr('data-loaded', '1');
-        $comprobantesEstado.text('');
       }).fail(function(xhr) {
         const respuesta = xhr.responseJSON;
         $comprobantesEstado.text((respuesta && respuesta.error) || 'No se pudieron cargar los comprobantes. Intente nuevamente.');

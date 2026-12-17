@@ -13,18 +13,29 @@ $fecha = $filters['fecha'] ?? '';
 $fechah = $filters['fechah'] ?? '';
 $cliente = $filters['cliente'] ?? '';
 $tipo_letra = $filters['tipo_letra'] ?? '';
-$id_estado = $filters['id_estado'] ?? [];
-$estadosSeleccionados = array_values(array_filter(array_map('intval', (array)$id_estado)));
+$opcionesEstado = [
+  'sin_autorizacion' => 'Sin autorización',
+  'autorizada' => 'Autorizada',
+  'autorizada_homologacion' => 'Autorizada (homologación)',
+  'descartada' => 'Descartada',
+  'rechazada' => 'Rechazada',
+  'incierta' => 'Pendiente de confirmación',
+  'pendiente_arca' => 'Pendiente de ARCA',
+  'error' => 'Error',
+];
+$estadoRecibido = $filters['estado_fiscal'] ?? [];
+if (!is_array($estadoRecibido)) {
+  $estadoRecibido = [];
+}
+$estadosSeleccionados = array_values(array_filter($estadoRecibido, 'is_string'));
 $seleccionarTodosEstados = empty($estadosSeleccionados);
 
 $pdo = Database::connect();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-$arcaSelect = "'' AS estado_arca, 0 AS tipo_arca";
-$arcaJoin = '';
-if ($arcaHabilitada) {
-  $arcaSelect = "COALESCE(ca.estado, '') AS estado_arca, COALESCE(ca.tipo_comprobante, 0) AS tipo_arca";
-  $arcaJoin = ' LEFT JOIN comprobantes_arca ca ON ca.id_factura_venta = fv.id ';
-}
+$condicionAutorizada = FacturacionARCA::condicionFacturaAutorizadaSQL('fv');
+$arcaSelect = "COALESCE(ca.estado, '') AS estado_arca, COALESCE(ca.tipo_comprobante, 0) AS tipo_arca, ca.homologacion AS ambiente_arca,
+               COALESCE(ca.ultimo_error, '') AS error_arca, $condicionAutorizada AS autorizada_ambiente";
+$arcaJoin = ' LEFT JOIN comprobantes_arca ca ON ca.id_factura_venta = fv.id ';
 
 $sql = "SELECT fv.id AS id_factura_venta,
                tc.descripcion AS tipo,
@@ -77,14 +88,60 @@ if (!empty($tipo_letra)) {
   $sql .= " AND tc.descripcion = ?";
   $params[] = $tipo_letra;
 }
-if ($estadosSeleccionados) {
-  $placeholders = implode(',', array_fill(0, count($estadosSeleccionados), '?'));
-  $sql .= " AND ef.id IN ($placeholders)";
-  $params = array_merge($params, $estadosSeleccionados);
-}
 $q = $pdo->prepare($sql);
 $q->execute($params);
 $facturas = $q->fetchAll(PDO::FETCH_ASSOC);
+$qEstados = $pdo->prepare('SELECT id, estado FROM estados_factura WHERE id <> 3 ORDER BY id');
+$qEstados->execute();
+foreach ($qEstados->fetchAll(PDO::FETCH_ASSOC) as $estadoInterno) {
+  $opcionesEstado['interno_' . (int)$estadoInterno['id']] = $estadoInterno['estado'];
+}
+$estadosSeleccionados = array_values(array_intersect($estadosSeleccionados, array_keys($opcionesEstado)));
+$seleccionarTodosEstados = !$estadosSeleccionados;
+$facturasVisibles = [];
+foreach ($facturas as $factura) {
+  $claveEstado = 'sin_autorizacion';
+  $claseEstado = 'badge-secondary';
+  if ((int)$factura['id_estado_factura'] !== 3 && $factura['estado_arca'] === '') {
+    $claveEstado = 'interno_' . (int)$factura['id_estado_factura'];
+    if ((int)$factura['id_estado_factura'] === 1) {
+      $claseEstado = 'badge-warning';
+    } elseif ((int)$factura['id_estado_factura'] === 4) {
+      $claseEstado = 'badge-primary';
+    }
+  } elseif ($factura['estado_arca'] === 'autorizado') {
+    $claveEstado = 'autorizada';
+    $claseEstado = 'badge-success';
+    if ((int)$factura['ambiente_arca'] === 1) {
+      $claveEstado = 'autorizada_homologacion';
+    }
+  } elseif ($factura['estado_arca'] === 'descartado') {
+    $claveEstado = 'descartada';
+  } elseif ($factura['estado_arca'] === 'rechazado') {
+    $claveEstado = 'rechazada';
+    $claseEstado = 'badge-danger';
+    if (strpos($factura['error_arca'], 'Conflicto de numeración local para el comprobante propuesto ') === 0) {
+      $claveEstado = 'error';
+      $claseEstado = 'badge-warning';
+    }
+  } elseif (in_array($factura['estado_arca'], ['incierto', 'enviando'], true)) {
+    $claveEstado = 'incierta';
+    $claseEstado = 'badge-warning';
+  } elseif ($factura['estado_arca'] === 'pendiente') {
+    $claveEstado = 'pendiente_arca';
+    if ($factura['error_arca'] !== '') {
+      $claveEstado = 'error';
+      $claseEstado = 'badge-warning';
+    }
+  }
+  if ($estadosSeleccionados && !in_array($claveEstado, $estadosSeleccionados, true)) {
+    continue;
+  }
+  $factura['texto_estado_visible'] = $opcionesEstado[$claveEstado] ?? $factura['estado_factura'];
+  $factura['clase_estado_visible'] = $claseEstado;
+  $facturasVisibles[] = $factura;
+}
+$facturas = $facturasVisibles;
 Database::disconnect(); ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -166,19 +223,11 @@ Database::disconnect(); ?>
                     </div>
                     <div class="form-group mb-0 filter-state-group">
                       Estado:&nbsp;
-                      <select name="id_estado[]" id="id_estado" class="js-example-basic-multiple filter-state-multiple" multiple="multiple">
-                        <option value="" <?= $seleccionarTodosEstados ? 'selected' : '' ?>>Todos</option>
-                        <?php
-                        $pdo = Database::connect();
-                        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                        $q = $pdo->prepare("SELECT id, estado FROM estados_factura ORDER BY id ASC");
-                        $q->execute();
-                        while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-                          $sel = in_array((int)$fila['id'], $estadosSeleccionados, true) ? ' selected' : '';
-                          echo "<option value='{$fila['id']}'$sel>{$fila['estado']}</option>";
-                        }
-                        Database::disconnect();
-                        ?>
+                      <select name="estado_fiscal[]" id="estado_fiscal" class="js-example-basic-multiple filter-state-multiple" multiple="multiple">
+                        <option value=""<?php if ($seleccionarTodosEstados) { ?> selected<?php } ?>>Todos</option><?php
+                        foreach ($opcionesEstado as $clave => $nombreEstado) { ?>
+                          <option value="<?=escaparHtml($clave)?>"<?php if (in_array($clave, $estadosSeleccionados, true)) { ?> selected<?php } ?>><?=escaparHtml($nombreEstado)?></option><?php
+                        } ?>
                       </select>
                     </div>
                     <div class="form-group mb-0 filter-form-actions">
@@ -251,12 +300,12 @@ Database::disconnect(); ?>
                           <th>Número</th>
                           <th>Cliente</th>
                           <th>Fecha</th>
+                          <th>Estado</th>
                           <th>Condición</th>
                           <th>Total s/Imp</th>
                           <th>IVA</th>
                           <th>Otros</th>
                           <th>Total Neto</th>
-                          <th>Estado</th>
                           <th>Exportada</th>
                           <th>Pagada</th>
                           <th>Observación</th>
@@ -271,14 +320,6 @@ Database::disconnect(); ?>
                           } elseif (preg_match('/^(\d+)(?:-0*)?$/D', $numeroFacturaMostrar, $coincidenciaNumero)) {
                             $numeroFacturaMostrar = str_pad($coincidenciaNumero[1], 4, '0', STR_PAD_LEFT);
                           }
-                          $clasesEstadoFactura = [
-                            1 => 'badge-warning',
-                            2 => 'badge-secondary',
-                            3 => 'badge-success',
-                            4 => 'badge-primary',
-                          ];
-                          $claseEstadoFactura = $clasesEstadoFactura[$estadoFacturaId] ?? 'badge-light';
-
                           $exportada="No";
                           if ($row['exportada']) {
                             $exportada="Sí";
@@ -287,7 +328,7 @@ Database::disconnect(); ?>
                           if ((int)$row['pagada']) {
                             $pagada="Sí";
                           } ?>
-                          <tr data-id-estado="<?=$estadoFacturaId?>" data-pagada="<?=(int)$row['pagada']?>" data-exportada="<?=(int)$row['exportada']?>" data-arca-estado="<?=escaparHtml($row['estado_arca'])?>" data-arca-tipo="<?=(int)$row['tipo_arca']?>">
+                          <tr data-id-estado="<?=$estadoFacturaId?>" data-pagada="<?=(int)$row['pagada']?>" data-exportada="<?=(int)$row['exportada']?>" data-arca-estado="<?=escaparHtml($row['estado_arca'])?>" data-autorizada-ambiente="<?=(int)$row['autorizada_ambiente']?>" data-arca-tipo="<?=(int)$row['tipo_arca']?>">
                             <td class="text-center">
                               <input type="checkbox" class="chk-factura" value="<?=(int)$row['id_factura_venta']?>">
                             </td>
@@ -298,12 +339,12 @@ Database::disconnect(); ?>
                             <td>
                               <span style="display:none;"><?=escaparHtml($row['fecha_emitida_orden'])?></span><?=escaparHtml($row['fecha_emitida_formateada'])?>
                             </td>
+                            <td><span class="badge <?=escaparHtml($row['clase_estado_visible'])?>"><?=escaparHtml($row['texto_estado_visible'])?></span></td>
                             <td><?=escaparHtml($row['forma_pago'])?></td>
                             <td class="text-right"><?=escaparHtml($row['moneda'])?> <?=number_format($row['subtotal_no_gravado'] ?? 0, 2)?></td>
                             <td class="text-right"><?=escaparHtml($row['moneda'])?> <?=number_format($row['iva'] ?? 0, 2)?></td>
                             <td class="text-right"><?=escaparHtml($row['moneda'])?> <?=number_format($row['otros'] ?? 0, 2)?></td>
                             <td class="text-right"><?=escaparHtml($row['moneda'])?> <?=number_format($row['total'] ?? 0, 2)?></td>
-                            <td><span class="badge <?=escaparHtml($claseEstadoFactura)?>"><?=escaparHtml($row['estado_factura'])?></span></td>
                             <td class="text-center"><?=$exportada;?></td>
                             <td class="text-center"><?=$pagada;?></td>
                             <td><?=escaparHtml($row['observaciones'])?></td>
@@ -318,12 +359,12 @@ Database::disconnect(); ?>
                           <th>Número</th>
                           <th>Cliente</th>
                           <th>Fecha</th>
+                          <th>Estado</th>
                           <th>Condición</th>
                           <th>Total s/Imp</th>
                           <th>IVA</th>
                           <th>Otros</th>
                           <th>Total Neto</th>
-                          <th>Estado</th>
                           <th>Exportada</th>
                           <th>Pagada</th>
                           <th>Observación</th>
@@ -793,7 +834,7 @@ Database::disconnect(); ?>
             $('#link_nuevo_detalle_fv').attr('href', '#');
             $('#link_nuevo_retencion_fv').attr('href', '#');
           }
-          if (id_estado === 3 && pagada !== 1) {
+          if (id_estado === 3 && pagada !== 1 && parseInt(t.attr('data-autorizada-ambiente'), 10) === 1) {
             $('#link_pagar_fv').attr('href', '#').data('id-fv', id_fv);
           } else {
             $('#link_pagar_fv').attr('href', '#').data('id-fv', '');

@@ -6,6 +6,8 @@
     }
     
     require 'database.php';
+    header('Location: listarFacturasCompra.php');
+    exit;
 
     $id = null;
     if (!empty($_GET['id'])) {

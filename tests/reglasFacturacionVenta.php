@@ -2,6 +2,33 @@
 require_once __DIR__ . '/facturacionExportacion.php';
 require_once __DIR__ . '/../permisos.php';
 
+$ambienteAnterior = getenv('ARCA_HOMOLOGACION');
+putenv('ARCA_HOMOLOGACION=0');
+$condicionProduccion = FacturacionARCA::condicionFacturaAutorizadaSQL('fv');
+if (!str_contains($condicionProduccion, "ca_autorizado.estado = 'autorizado'")
+    || !str_contains($condicionProduccion, 'ca_autorizado.homologacion = 0')
+    || !str_contains($condicionProduccion, 'ca_autorizado.id_factura_venta = fv.id')) {
+    throw new RuntimeException('El filtro de facturas autorizadas en producción no es correcto.');
+}
+putenv('ARCA_HOMOLOGACION=1');
+if (!str_contains(FacturacionARCA::condicionFacturaAutorizadaSQL('fv'), 'ca_autorizado.homologacion = 1')) {
+    throw new RuntimeException('El filtro no separa las facturas de homologación.');
+}
+$aliasRechazado = false;
+try {
+    FacturacionARCA::condicionFacturaAutorizadaSQL('fv.id');
+} catch (InvalidArgumentException $error) {
+    $aliasRechazado = true;
+}
+if (!$aliasRechazado) {
+    throw new RuntimeException('Se aceptó un alias SQL inválido.');
+}
+if ($ambienteAnterior === false) {
+    putenv('ARCA_HOMOLOGACION');
+} else {
+    putenv('ARCA_HOMOLOGACION=' . $ambienteAnterior);
+}
+
 class ConexionReglasFacturaSimulada extends ConexionFacturaSimulada
 {
     public array $origen = [];
@@ -122,6 +149,13 @@ $notaE = array_replace($factura, ['id_tipo_comprobante' => 21, 'tipo_comprobante
 $modeloNotaE = $preparar->invoke(null, $conexionReglas, $notaE, $entradaNota);
 $registroNotaE = registroModeloSimulado($modeloNotaE);
 $solicitudNotaE = FacturacionExportacionARCA::payload($registroNotaE, 2, 200);
+$cuitAsociado = $modeloNotaE['emisor']['cuit'];
+comprobarExportacion((string)$solicitudNotaE['Cmps_asoc']['Cmp_asoc'][0]['Cbte_cuit'] === (string)$cuitAsociado, 'Falta el CUIT del comprobante asociado.');
+$pedidoAnterior = $solicitudNotaE;
+unset($pedidoAnterior['Cmps_asoc']['Cmp_asoc'][0]['Cbte_cuit']);
+$intentoAnterior = array_replace($registroNotaE, ['numero_comprobante' => 2, 'solicitud_arca' => json_encode($pedidoAnterior), 'emisor_cuit' => $cuitAsociado]);
+$pedidoRecuperado = (new ReflectionMethod(FacturacionARCA::class, 'solicitudDelIntento'))->invoke(null, $intentoAnterior);
+comprobarExportacion($pedidoRecuperado == $solicitudNotaE, 'El reintento no recuperó el CUIT del asociado.');
 comprobarExportacion($solicitudNotaE['Cbte_Tipo'] === 21 && $solicitudNotaE['Cmps_asoc']['Cmp_asoc'][0]['Cbte_tipo'] === 19, 'La nota E no se asocia a la factura E.');
 comprobarExportacion(!isset($solicitudNotaE['Fecha_pago']) && $solicitudNotaE['Permiso_existente'] === '', 'La nota E informa campos exclusivos de factura.');
 

@@ -7,24 +7,58 @@ if (empty($_SESSION['user'])) {
     require 'database.php';
     require_once("PHPMailer/class.phpmailer.php");
     require_once("PHPMailer/class.smtp.php");
+    require_once 'calculoFacturaCompra.php';
+    require_once 'contextoFacturaCompra.php';
+
+if (empty($_SESSION['csrf_factura_compra'])) {
+  $_SESSION['csrf_factura_compra'] = bin2hex(random_bytes(32));
+}
+$csrfCompra = $_SESSION['csrf_factura_compra'];
+if (empty($_SESSION['secreto_contexto_factura_compra'])) {
+  $_SESSION['secreto_contexto_factura_compra'] = bin2hex(random_bytes(32));
+}
+$secretoContextoCompra = $_SESSION['secreto_contexto_factura_compra'];
 
 $editMode = false;
 $editId = null;
-if (!empty($_GET['id'])) {
+if (isset($_GET['id']) && $_GET['id'] !== '') {
+  if (!is_scalar($_GET['id']) || filter_var($_GET['id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+    http_response_code(400);
+    exit('La factura seleccionada no es válida.');
+  }
   $editId = (int)$_GET['id'];
   $editMode = true;
+}
+$permisoFacturaCompra = 336;
+if ($editMode || !empty($_POST['id_factura'])) {
+  $permisoFacturaCompra = 338;
+}
+if (!tienePermiso($permisoFacturaCompra)) {
+  http_response_code(403);
+  exit('No tiene permiso para acceder a esta factura de compra.');
 }
 
 function getOcIdsFromRequest() {
   if (!empty($_GET['oc'])) {
+    if (!is_string($_GET['oc']) || !preg_match('/^[0-9]+(?:,[0-9]+)*$/D', $_GET['oc'])) {
+      throw new RuntimeException('Las órdenes de compra seleccionadas no son válidas.');
+    }
     $parts = explode(',', $_GET['oc']);
     $ids = array_map('intval', $parts);
+    if (in_array(0, $ids, true) || count(array_unique($ids)) !== count($ids)) {
+      throw new RuntimeException('Las órdenes de compra seleccionadas no son válidas.');
+    }
     return array_filter($ids, function($id) { return $id > 0; });
   }
   return [];
 }
 
-$ocIds = getOcIdsFromRequest();
+try {
+  $ocIds = getOcIdsFromRequest();
+} catch (RuntimeException $error) {
+  http_response_code(400);
+  exit(escaparHtml($error->getMessage()));
+}
 $ocPreseleccionada = !empty($ocIds) || $editMode;
 $disabledAttr = $ocPreseleccionada ? 'disabled' : '';
 
@@ -47,6 +81,91 @@ if (!empty($_POST)) {
   $pdo->beginTransaction();
 
   try {
+    if (!is_string($_POST['csrf_compra'] ?? null) || !hash_equals($csrfCompra, $_POST['csrf_compra'])) {
+      throw new RuntimeException('La sesión del formulario venció.');
+    }
+    $ordenesRecibidas = $_POST['id_orden_compra'] ?? null;
+    if (!is_array($ordenesRecibidas) || !$ordenesRecibidas) {
+      throw new RuntimeException('Seleccione al menos una orden de compra válida.');
+    }
+    $ocPostIds = [];
+    foreach ($ordenesRecibidas as $ordenRecibida) {
+      if (!is_scalar($ordenRecibida) || filter_var($ordenRecibida, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+        throw new RuntimeException('La orden de compra no es válida.');
+      }
+      $ocPostIds[] = (int)$ordenRecibida;
+    }
+    if (count(array_unique($ocPostIds)) !== count($ocPostIds)) {
+      throw new RuntimeException('Hay órdenes de compra duplicadas.');
+    }
+    $datosContexto = [];
+    foreach (['id_empresa', 'id_cuenta_origen', 'id_moneda'] as $campoContexto) {
+      $valorContexto = $_POST[$campoContexto] ?? null;
+      if (!is_scalar($valorContexto) || filter_var($valorContexto, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+        throw new RuntimeException('Los datos de la orden de compra no son válidos.');
+      }
+      $datosContexto[] = (int)$valorContexto;
+    }
+    $idFacturaContexto = 0;
+    if (isset($_POST['id_factura'])) {
+      if (!is_scalar($_POST['id_factura']) || filter_var($_POST['id_factura'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+        throw new RuntimeException('La factura no es válida.');
+      }
+      $idFacturaContexto = (int)$_POST['id_factura'];
+    }
+    $firmaEsperada = firmaContextoFacturaCompra($ocPostIds, $idFacturaContexto, $datosContexto[0], $datosContexto[1], $datosContexto[2], $secretoContextoCompra);
+    if (!is_string($_POST['firma_contexto_compra'] ?? null) || !hash_equals($firmaEsperada, $_POST['firma_contexto_compra'])) {
+      throw new RuntimeException('El contexto de la factura cambió. Vuelva a abrirla desde el listado.');
+    }
+    $consultarOrden = $pdo->prepare('SELECT c.id_cuenta_proveedor, c.id_moneda, s.id_empresa
+      FROM compras c
+      INNER JOIN pedidos p ON p.id = c.id_pedido
+      LEFT JOIN computos co ON co.id = p.id_computo
+      LEFT JOIN tareas t ON t.id = co.id_tarea
+      LEFT JOIN proyectos pr ON pr.id = COALESCE(t.id_proyecto, p.id_proyecto)
+      LEFT JOIN sitios s ON s.id = pr.id_sitio
+      WHERE c.id = ?');
+    foreach ($ocPostIds as $idOrden) {
+      $consultarOrden->execute([$idOrden]);
+      $orden = $consultarOrden->fetch(PDO::FETCH_ASSOC);
+      if (!$orden || (int)$orden['id_cuenta_proveedor'] !== $datosContexto[1] || (int)$orden['id_moneda'] !== $datosContexto[2] || (int)$orden['id_empresa'] !== $datosContexto[0]) {
+        throw new RuntimeException('La empresa, el proveedor o la moneda no coinciden con las órdenes seleccionadas.');
+      }
+    }
+    if (!is_string($_POST['detalles_json'] ?? null) || !is_string($_POST['retenciones_json'] ?? null)) {
+      throw new RuntimeException('Los datos de la factura no son válidos.');
+    }
+    $detalles = json_decode($_POST['detalles_json'], true, 512, JSON_THROW_ON_ERROR);
+    $retenciones = json_decode($_POST['retenciones_json'], true, 512, JSON_THROW_ON_ERROR);
+    if (!is_array($detalles) || !$detalles || !is_array($retenciones)) {
+      throw new RuntimeException('La factura debe tener al menos un ítem válido.');
+    }
+    $detalles = array_values($detalles);
+    $idFacturaCalculo = 0;
+    if (!empty($_POST['id_factura']) && is_scalar($_POST['id_factura'])) {
+      $idFacturaCalculo = (int)$_POST['id_factura'];
+    }
+    $calculo = calcularFacturaCompra($pdo, $detalles, $retenciones, $idFacturaCalculo, true);
+    $consultarOrdenImputacion = $pdo->prepare('SELECT id_compra FROM compras_detalle WHERE id = ?');
+    $imputacionesValidadas = [];
+    foreach ($detalles as $detalle) {
+      foreach (($detalle['imputaciones_data'] ?? []) as $imputacion) {
+        $idImputacion = $imputacion['id_cd'] ?? null;
+        if (!is_scalar($idImputacion) || filter_var($idImputacion, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+          throw new RuntimeException('La imputación no es válida.');
+        }
+        $idImputacion = (int)$idImputacion;
+        if (isset($imputacionesValidadas[$idImputacion])) {
+          throw new RuntimeException('No se puede usar la misma imputación dos veces en una factura.');
+        }
+        $consultarOrdenImputacion->execute([$idImputacion]);
+        $ordenImputacion = $consultarOrdenImputacion->fetchColumn();
+        if ($ordenImputacion === false || !in_array((int)$ordenImputacion, $ocPostIds, true)) {
+          throw new RuntimeException('Una imputación no pertenece a las órdenes seleccionadas.');
+        }
+        $imputacionesValidadas[$idImputacion] = true;
+      }
+    }
     $idEstado = !empty($_POST['btn_definitivo']) ? 3 : 2;
 
     $_POST['id_condicion_pago'] = empty($_POST['id_condicion_pago']) ? 0 : $_POST['id_condicion_pago'];
@@ -63,10 +182,7 @@ if (!empty($_POST)) {
     $isEditing = !empty($_POST['id_factura']);
 
     // Punto de venta libre (comprobante del proveedor): solo se valida el rango.
-    $puntoVenta = filter_var($_POST['punto_venta'] ?? null, FILTER_VALIDATE_INT);
-    if ($puntoVenta === false || $puntoVenta < 1 || $puntoVenta > 99998) {
-      throw new RuntimeException('Ingrese un punto de venta válido.');
-    }
+    $puntoVenta = validarPuntoVentaCompra($_POST['punto_venta'] ?? null);
 
     // Tipo de comprobante: codigo del padrón ARCA (con mapeo dual para
     // históricos que guardaban el id de la vieja tabla tipos_comprobante).
@@ -82,18 +198,11 @@ if (!empty($_POST)) {
     $idLetraComprobante = derivarIdLetraComprobante($pdo, $idTipoComprobante);
 
     // Número del comprobante del proveedor (punto + número).
-    $nroComprobante = preg_replace('/\D/', '', (string)($_POST['nro_comprobante'] ?? ''));
-    if ($nroComprobante === '' || strlen($nroComprobante) > 8) {
+    $nroComprobante = $_POST['nro_comprobante'] ?? null;
+    if (!is_string($nroComprobante) || !preg_match('/^[0-9]{1,8}$/D', $nroComprobante)) {
       throw new RuntimeException('Ingrese el número del comprobante.');
     }
     $_POST['numero'] = str_pad($puntoVenta, 4, '0', STR_PAD_LEFT) . '-' . str_pad($nroComprobante, 8, '0', STR_PAD_LEFT);
-
-    $ocPostIds = [];
-    if (!empty($_POST['id_orden_compra'])) {
-      $ocPostIds = is_array($_POST['id_orden_compra'])
-        ? array_map('intval', $_POST['id_orden_compra'])
-        : [intval($_POST['id_orden_compra'])];
-    }
 
     require_once('funciones.php');
 
@@ -203,57 +312,24 @@ if (!empty($_POST)) {
       }
     }
 
+    guardarAlicuotasPendientes($pdo, $calculo['asignaciones'], (int)$_SESSION['user']['id']);
+
     // Procesar detalles_json (común)
     $detallesProcesados = false;
-    $detalles = !empty($_POST['detalles_json']) ? json_decode($_POST['detalles_json'], true) : [];
-    $total = 0;
-    $noGravado = 0;
-    $iva = 0;
-    $gravado = 0;
     $excesosEmail = [];
 
     if (is_array($detalles) && count($detalles) > 0) {
       $detallesProcesados = true;
-      $qDet = $pdo->prepare("INSERT INTO facturas_compra_detalle (id_factura_compra, id_concepto_contable, descripcion, porcentaje_descuento, cantidad, precio, subtotal) VALUES (?,?,?,?,?,?,?)");
+      $qDet = $pdo->prepare("INSERT INTO facturas_compra_detalle (id_factura_compra, id_concepto_contable, descripcion, porcentaje_descuento, cantidad, precio, subtotal, tasa_iva) VALUES (?,?,?,?,?,?,?,?)");
       $qImp = $pdo->prepare("INSERT INTO facturas_compra_detalle_x_compras_detalle (id_factura_compra_detalle, id_compra_detalle, cantidad, precio) VALUES (?,?,?,?)");
 
-      // Validate: collect all compra_detalle IDs from all details to check duplicates
-      $allImpIds = [];
-      foreach ($detalles as $det) {
-        $imps = !empty($det['imputaciones_data']) ? $det['imputaciones_data'] : [];
-        foreach ($imps as $imp) {
-          $cid = (int)$imp['id_cd'];
-          if (in_array($cid, $allImpIds)) {
-            // Duplicate found — error
-            echo '<script>alert("No se puede usar la misma imputacion 2 veces en la misma factura."); window.history.back();</script>';
-            exit;
-          }
-          $allImpIds[] = $cid;
-        }
-      }
-
-      foreach ($detalles as $det) {
+      foreach ($detalles as $indiceDetalle => $det) {
         $porcDesc = !empty($det['porcentaje_descuento']) ? floatval($det['porcentaje_descuento']) : 0;
         $descripcion = !empty($det['descripcion']) ? $det['descripcion'] : '';
 
         $imps = !empty($det['imputaciones_data']) ? $det['imputaciones_data'] : [];
-        $totalCant = 0;
-        $totalSub = 0;
-
-        if (!empty($imps)) {
-          foreach ($imps as $imp) {
-            $cantImp = floatval($imp['cantidad'] ?? 0);
-            $precImp = floatval($imp['precio'] ?? 0);
-            $totalCant += $cantImp;
-            $totalSub += $cantImp * $precImp;
-          }
-        } else {
-          $totalCant = floatval($det['cantidad'] ?? 0);
-          $precio = floatval($det['precio'] ?? 0);
-          $totalSub = $totalCant * $precio;
-        }
-
-        $subtotal = $totalSub * (1 - $porcDesc / 100);
+        $totalCant = $calculo['detalles'][$indiceDetalle]['cantidad'];
+        $subtotal = $calculo['detalles'][$indiceDetalle]['subtotal'];
 
         // Validate quantities against remaining (for compras)
         if (!empty($imps)) {
@@ -280,14 +356,8 @@ if (!empty($_POST)) {
 
         // IVA from concepto contable
         $idCC = intval($det['id_concepto'] ?? 0);
-        $tasaIva = 0.21;
-        if ($idCC) {
-          $qIVA = $pdo->prepare("SELECT COALESCE(ti.tasa, 21) / 100 FROM conceptos_contables cc LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva WHERE cc.id = ?");
-          $qIVA->execute([$idCC]);
-          $tasaIva = (float)($qIVA->fetchColumn() ?: 0.21);
-        }
-
-        $qDet->execute([$idFactura, $idCC, $descripcion, $porcDesc, $totalCant, 0, $subtotal]);
+        $tasaIva = $calculo['tasas'][$indiceDetalle];
+        $qDet->execute([$idFactura, $idCC, $descripcion, $porcDesc, $totalCant, 0, $subtotal, $tasaIva]);
         $idDetalle = $pdo->lastInsertId();
 
         if (!empty($imps)) {
@@ -301,11 +371,6 @@ if (!empty($_POST)) {
           }
         }
 
-        $total += $subtotal;
-        $noGravadoParcial = $subtotal;
-        $noGravado += $noGravadoParcial;
-        $iva += $noGravadoParcial * $tasaIva;
-        $gravado += $noGravadoParcial + ($noGravadoParcial * $tasaIva);
       }
     }
 
@@ -336,7 +401,6 @@ if (!empty($_POST)) {
 
     // Procesar retenciones_json (común)
     $totalOtros = 0;
-    $retenciones = !empty($_POST['retenciones_json']) ? json_decode($_POST['retenciones_json'], true) : [];
     if (is_array($retenciones) && count($retenciones) > 0) {
       $qRegimenData = $pdo->prepare("SELECT regimen, codigo, articulo, signo_cpr FROM regimenes_facturacion WHERE id = ?");
       $qRet = $pdo->prepare("INSERT INTO facturas_compra_retenciones (id_factura_compra, regimen_text, codigo, articulo, monto, porcentaje, base_imponible) VALUES (?,?,?,?,?,?,?)");
@@ -382,7 +446,7 @@ if (!empty($_POST)) {
     // Actualizar totales
     if ($detallesProcesados || $totalOtros != 0) {
       $qu = $pdo->prepare("UPDATE facturas_compra SET subtotal_gravado=?, subtotal_no_gravado=?, otros=?, iva=?, total=? WHERE id=?");
-      $qu->execute([$gravado, $noGravado, $totalOtros, $iva, $total + $totalOtros, $idFactura]);
+      $qu->execute([$calculo['subtotal_gravado'], $calculo['subtotal_no_gravado'], $calculo['otros'], $calculo['iva'], $calculo['total'], $idFactura]);
     }
 
     $logMsg = $isEditing ? "Modificación de Factura de Compra ID #$idFactura" : "Nueva Factura de Compra ID #$idFactura";
@@ -394,12 +458,33 @@ if (!empty($_POST)) {
 
     header("Location: listarFacturasCompra.php");
     exit;
-  } catch (Exception $e) {
+  } catch (Throwable $e) {
     $pdo->rollBack();
     Database::disconnect();
     $errorMsg = "Error al guardar: " . $e->getMessage();
+    if (isset($detalles) && is_array($detalles)) {
+      $detallesPost = $detalles;
+    } elseif (is_string($_POST['detalles_json'] ?? null)) {
+      $detallesRecuperados = json_decode($_POST['detalles_json'], true);
+      if (is_array($detallesRecuperados)) {
+        $detallesPost = $detallesRecuperados;
+      }
+    }
+    if (isset($retenciones) && is_array($retenciones)) {
+      $retencionesPost = $retenciones;
+    } elseif (is_string($_POST['retenciones_json'] ?? null)) {
+      $retencionesRecuperadas = json_decode($_POST['retenciones_json'], true);
+      if (is_array($retencionesRecuperadas)) {
+        $retencionesPost = $retencionesRecuperadas;
+      }
+    }
+    if (!empty($idFacturaCalculo)) {
+      $editMode = true;
+      $facturaData = ['id' => $idFacturaCalculo];
+    }
   }
-} else {
+}
+if (empty($_POST) || isset($errorMsg)) {
   if ($editMode && $editId) {
     $pdo = Database::connect();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -410,7 +495,6 @@ if (!empty($_POST)) {
 
     if (!empty($facturaData['id_estado']) && ($facturaData['id_estado'] == 3 || $facturaData['exportada'] == 1)) {
       $msg = $facturaData['exportada'] == 1 ? 'exportada' : 'definitiva';
-      echo '<script>alert("Esta factura ya fue ' . $msg . ' y no puede editarse");</script>';
       echo '<div style="text-align:center;padding:40px;color:red;font-size:18px;">Esta factura ya fue ' . $msg . ' y no puede editarse.<br><a href="listarFacturasCompra.php">Volver al listado</a></div>';
       exit;
     }
@@ -486,6 +570,7 @@ if (!empty($_POST)) {
           'cantidad' => (float)$row['cantidad'],
           'precio' => (float)$row['precio'],
           'porcentaje_descuento' => (float)($row['porcentaje_descuento'] ?? 0),
+          'tasa_iva' => $row['tasa_iva'],
           'imputaciones' => $imputacionesIds,
           'imputaciones_data' => $imputacionesData,
           'subtotal' => (float)$row['subtotal']

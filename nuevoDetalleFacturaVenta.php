@@ -45,9 +45,9 @@
 		
 		$subtotal = $_POST['precio']*$_POST['cantidad'];
 		
-		$sql = "INSERT INTO `facturas_venta_detalle`(`id_factura_venta`, `id_concepto_contable`, `cantidad`, `precio`, `subtotal`) VALUES (?,?,?,?,?)";
+		$sql = "INSERT INTO `facturas_venta_detalle`(`id_factura_venta`, `id_concepto_contable`, `cantidad`, `precio`, `subtotal`, `tasa_iva`) VALUES (?,?,?,?,?, (SELECT ti.tasa FROM conceptos_contables cc LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva WHERE cc.id = ?))";
 		$q = $pdo->prepare($sql);		   
-		$q->execute([$_GET['id'],$_POST['id_concepto_contable'],$_POST['cantidad'],$_POST['precio'],$subtotal]);
+		$q->execute([$_GET['id'],$_POST['id_concepto_contable'],$_POST['cantidad'],$_POST['precio'],$subtotal,$_POST['id_concepto_contable']]);
         
 		$idDetalle = $pdo->lastInsertId();
 		

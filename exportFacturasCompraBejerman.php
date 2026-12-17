@@ -5,6 +5,7 @@ if (empty($_SESSION['user'])) {
   die("Redirecting to index.php");
 }
 require 'database.php';
+require_once 'calculoExportacionBejerman.php';
 
 $pdo = Database::connect();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -26,7 +27,7 @@ try {
   $qCab = $pdo->prepare("SELECT fc.id, tc.descripcion AS tipo, fc.numero,
                               cu.razon_social, cu.cuit, e.empresa,
                               DATE_FORMAT(fc.fecha_emitida,'%Y%m%d') as fe,
-                              fc.total
+                              fc.total, fc.iva, fc.otros
                        FROM facturas_compra fc
                        INNER JOIN arca_tipos_comprobante tc ON tc.codigo = IF(fc.id_tipo_comprobante >= 1001, fc.id_tipo_comprobante - 1000, fc.id_tipo_comprobante)
                        INNER JOIN cuentas cu ON cu.id = fc.id_cuenta_origen
@@ -41,7 +42,7 @@ try {
   }
 
   // Todos los items
-  $qDet = $pdo->prepare("SELECT fc.id as factura_id, d.cantidad, d.precio,
+  $qDet = $pdo->prepare("SELECT fc.id as factura_id, d.cantidad, d.subtotal, d.tasa_iva,
                               COALESCE(d.descripcion, cc.descripcion, '') as descripcion_det
                        FROM facturas_compra fc
                        INNER JOIN facturas_compra_detalle d ON d.id_factura_compra = fc.id
@@ -94,15 +95,20 @@ try {
 
     // Items
     $items = $itemsPorFactura[$idFactura] ?? [];
-    foreach ($items as $det) {
+    try {
+      $importesItems = calcularItemsBejerman($items, false, $f['iva'], $f['otros'], $f['total']);
+    } catch (RuntimeException $error) {
+      throw new RuntimeException('Factura de compra #' . $idFactura . ': ' . $error->getMessage(), 0, $error);
+    }
+    foreach ($items as $indice => $det) {
       $descDet = str_pad(mb_substr($det['descripcion_det'] ?? '', 0, 35), 35);
       $cantidad = str_pad(number_format($det['cantidad'] ?? 0, 2, '.', ''), 12, ' ', STR_PAD_LEFT);
-      $precio = str_pad(number_format($det['precio'] ?? 0, 2, '.', ''), 18, ' ', STR_PAD_LEFT);
-      $itemSubtotal = ($det['cantidad'] ?? 0) * ($det['precio'] ?? 0);
+      $itemSubtotal = $importesItems[$indice]['subtotal_centavos'] / 100;
       $subtotal = str_pad(number_format($itemSubtotal, 2, '.', ''), 18, ' ', STR_PAD_LEFT);
-      $ivaDet = str_pad(number_format($itemSubtotal * 0.21, 2, '.', ''), 12, ' ', STR_PAD_LEFT);
+      $tasaDet = str_pad(number_format($importesItems[$indice]['tasa'], 2, '.', ''), 8, ' ', STR_PAD_LEFT);
+      $ivaDet = str_pad(number_format($importesItems[$indice]['iva_centavos'] / 100, 2, '.', ''), 12, ' ', STR_PAD_LEFT);
       $totalDet = str_pad(number_format($itemSubtotal, 2, '.', ''), 18, ' ', STR_PAD_LEFT);
-      $itemLine = $prefix . $descDet . $cantidad . str_repeat(' ', 13) . '0.00' . str_repeat(' ', 56) . $subtotal . '   21.00    0.00     ' . $ivaDet . str_repeat(' ', 12) . '0.00' . str_repeat(' ', 6) . $totalDet . str_repeat(' ', 12) . '0.00' . str_repeat(' ', 12) . '0.00' . str_repeat(' ', 12) . '0.00' . str_repeat(' ', 16) . '0.001' . str_repeat(' ', 14) . '0.00' . str_repeat(' ', 34) . $totalDet;
+      $itemLine = $prefix . $descDet . $cantidad . str_repeat(' ', 13) . '0.00' . str_repeat(' ', 56) . $subtotal . $tasaDet . '    0.00     ' . $ivaDet . str_repeat(' ', 12) . '0.00' . str_repeat(' ', 6) . $totalDet . str_repeat(' ', 12) . '0.00' . str_repeat(' ', 12) . '0.00' . str_repeat(' ', 12) . '0.00' . str_repeat(' ', 16) . '0.001' . str_repeat(' ', 14) . '0.00' . str_repeat(' ', 34) . $totalDet;
       $hItems[] = str_pad($itemLine, 548) . PHP_EOL;
     }
 

@@ -33,6 +33,9 @@ final class FacturacionExportacionARCA
             if (in_array($codigo, [500, 501, 502, 505], true)) {
                 throw new RuntimeException('WSFEX no pudo confirmar la operación: ' . $mensaje);
             }
+            if ($metodo === 'FEXAuthorize' && ($resultado->FEXResultAuth->Resultado ?? '') === 'R') {
+                return $resultado;
+            }
             throw new RuntimeException('(' . $codigo . ') ' . $mensaje, $codigo);
         }
         return $resultado;
@@ -138,6 +141,10 @@ final class FacturacionExportacionARCA
                 'CAEFchVto' => (string)($autorizacion->Fch_venc_Cae ?? ''),
                 'Resultado' => (string)($autorizacion->Resultado ?? ''),
                 'Observaciones' => (object)['Obs' => [(object)['Msg' => (string)($autorizacion->Motivos_Obs ?? '')]]],
+            ]],
+            'Errors' => (object)['Err' => (object)[
+                'Code' => $resultado->FEXErr->ErrCode ?? 0,
+                'Msg' => $resultado->FEXErr->ErrMsg ?? '',
             ]],
             'WSFEX' => $resultado,
         ];
@@ -481,6 +488,7 @@ final class FacturacionExportacionARCA
             $solicitud['Cmps_asoc']['Cmp_asoc'] = [];
             foreach ($asociados as $asociado) {
                 $solicitud['Cmps_asoc']['Cmp_asoc'][] = [
+                    'Cbte_cuit' => $asociado['cuit'] ?? $registro['emisor_cuit'],
                     'Cbte_tipo' => (int)$asociado['tipo'],
                     'Cbte_punto_vta' => (int)$asociado['punto_venta'],
                     'Cbte_nro' => (int)$asociado['numero'],
@@ -560,7 +568,7 @@ final class FacturacionExportacionARCA
             $normalizados = [];
             foreach ($filas as $fila) {
                 $fila = (array)$fila;
-                $normalizados[] = (int)($fila['Cbte_tipo'] ?? 0) . '|' . (int)($fila['Cbte_punto_vta'] ?? 0) . '|' . (int)($fila['Cbte_nro'] ?? 0);
+                $normalizados[] = (int)($fila['Cbte_tipo'] ?? 0) . '|' . (int)($fila['Cbte_punto_vta'] ?? 0) . '|' . (int)($fila['Cbte_nro'] ?? 0) . '|' . (string)($fila['Cbte_cuit'] ?? '');
             }
             sort($normalizados);
             return $normalizados;

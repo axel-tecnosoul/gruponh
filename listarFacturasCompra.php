@@ -29,6 +29,7 @@ $seleccionarTodosEstados = empty($estadosSeleccionados);
       }
     </style>
     <link rel="stylesheet" type="text/css" href="assets/css/select2.css">
+    <link rel="stylesheet" href="assets/css/detalle-factura-compra.css?v=<?=filemtime(__DIR__ . '/assets/css/detalle-factura-compra.css')?>">
   </head>
   <body>
     <!-- page-wrapper Start-->
@@ -249,23 +250,27 @@ $seleccionarTodosEstados = empty($estadosSeleccionados);
                 </div>
                 <div class="card-body">
                   <div class="dt-ext table-responsive">
-                    <table class="display truncate" id="dataTables-example667">
+                    <table class="display detalle-factura-compra" id="dataTables-example667">
                       <thead>
                         <tr>
-                          <th>ID</th>
+                          <th>#</th>
+                          <th>Concepto</th>
                           <th>Descripción</th>
+                          <th>Imputación</th>
                           <th>Precio</th>
-                          <th>Cantidad</th>
+                          <th>Descuento</th>
                           <th>Subtotal</th>
                         </tr>
                       </thead>
                       <tbody></tbody>
-						          <tfoot>
+                      <tfoot>
                         <tr>
-                          <th>ID</th>
+                          <th>#</th>
+                          <th>Concepto</th>
                           <th>Descripción</th>
+                          <th>Imputación</th>
                           <th>Precio</th>
-                          <th>Cantidad</th>
+                          <th>Descuento</th>
                           <th>Subtotal</th>
                         </tr>
                       </tfoot>
@@ -412,6 +417,8 @@ $seleccionarTodosEstados = empty($estadosSeleccionados);
   <!-- Plugins JS Ends-->
   <!-- Theme js-->
   <script src="assets/js/script.js"></script>
+  <?php include 'plantillaDetalleFacturaCompra.php'; ?>
+  <script src="assets/js/detalle-factura-compra.js"></script>
   <script>
     $(document).ready(function() {
       // Mostrar errores pasados por URL
@@ -675,96 +682,35 @@ $seleccionarTodosEstados = empty($estadosSeleccionados);
       });
     });
 	
-    function get_detalles(id_fc){
-      let datosUpdate = new FormData();
-      datosUpdate.append('id_fc', id_fc);
-      $.ajax({
-        data: datosUpdate,
-        url: 'get_detalles_factura_compra.php',
-        method: "post",
-        cache: false,
-        contentType: false,
-        processData: false,
-        success: function(data){
-          console.log(data);
-          data = JSON.parse(data);
-          console.log(data);
+    var solicitudDetallesCompra = null;
 
-          $('#dataTables-example667').DataTable().destroy();
-          $('#dataTables-example667').DataTable({
-            stateSave: false,
-            responsive: false,
-            data: data,
-            language: {
-              "decimal": "",
-              "emptyTable": "No hay información",
-              "info": "Mostrando _START_ a _END_ de _TOTAL_ Registros",
-              "infoEmpty": "Mostrando 0 to 0 of 0 Registros",
-              "infoFiltered": "(Filtrado de _MAX_ total registros)",
-              "infoPostFix": "",
-              "thousands": ",",
-              "lengthMenu": "Mostrar _MENU_ Registros",
-              "loadingRecords": "Cargando...",
-              "processing": "Procesando...",
-              "search": "Buscar:",
-              "zeroRecords": "No hay resultados",
-              "paginate": {
-                  "first": "Primero",
-                  "last": "Ultimo",
-                  "next": "Siguiente",
-                  "previous": "Anterior"
-              }
-            }
-          });
-      
-          // DataTable
-          var table = $('#dataTables-example667').DataTable();
-          // Apply the search
-          table.columns().every( function () {
-            var that = this;
-            $( 'input', this.footer() ).on( 'keyup change', function () {
-              if ( that.search() !== this.value ) {
-                that.search( this.value ).draw();
-              }
+    function get_detalles(id_fc) {
+      if (solicitudDetallesCompra) {
+        solicitudDetallesCompra.abort();
+      }
+      solicitudDetallesCompra = $.ajax({
+        url: 'get_detalles_factura_compra.php',
+        method: 'post',
+        dataType: 'json',
+        data: { id_fc: id_fc },
+        success: function(detalles) {
+          var tabla = $('#dataTables-example667').DataTable();
+          var filas = detalles.map(function(detalle, indice) {
+            var fila = DetalleFacturaCompra.crearFila(detalle, indice, { moneda: detalle.moneda_text });
+            return Array.from(fila.cells).map(function(celda) {
+              return celda.innerHTML;
             });
           });
-		  
-          $("#link_modificar_detalle_fc").on("click",function(){
-            let l=document.location.href;
-            if(this.href==l || this.href==l+"#"){
-              alert("Por favor seleccione un detalle para modificar")
-            }
-          })
-		  
-          $("#link_eliminar_detalle_fc").on("click",function(){
-            /*let l=document.location.href;
-            if(this.href==l || this.href==l+"#"){*/
-            let target=this.dataset.target;
-            if(target==undefined || target=="#"){
-              alert("Por favor seleccione un detalle para eliminar")
-            }
-          })
-		  
-          //$('#dataTables-example667').find("tbody tr td").not(":last-child").on( 'click', function () {
-          $(document).on("click","#dataTables-example667 tbody tr td", function(){
-            var t=$(this).parent();
-            //t.parent().find("tr").removeClass("selected");
-
-            let id_detalle=t.find("td:first-child").html();
-            if(t.hasClass('selected')){
-              deselectRow(t);
-              $("#link_modificar_detalle_fc").attr("href","#");
-              $("#link_eliminar_detalle_fc").attr("data-target","#");
-            }else{
-              table.rows().nodes().each( function (rowNode, index) {
-                $(rowNode).removeClass("selected");
-              });
-              selectRow(t);
-              $("#link_modificar_detalle_fc").attr("href","modificarDetalleFacturaCompra.php?id="+id_detalle);
-              $("#link_eliminar_detalle_fc").attr("data-toggle","modal");
-              $("#link_eliminar_detalle_fc").attr("data-target","#eliminarModalDetalle_"+id_detalle);
-            }
-          });
+          tabla.clear();
+          tabla.rows.add(filas);
+          tabla.draw();
+        },
+        error: function(respuesta, estado) {
+          if (estado === 'abort') {
+            return;
+          }
+          $('#dataTables-example667').DataTable().clear().draw();
+          alert('No se pudieron cargar los detalles de la factura.');
         }
       });
     }

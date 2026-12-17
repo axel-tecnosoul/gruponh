@@ -53,6 +53,9 @@ class ConsultaFacturaSimulada extends PDOStatement
 
 class ConexionFacturaSimulada extends PDO
 {
+    public float $tasaGuardada = 21;
+    public ?float $tasaConcepto = 21;
+
     public function __construct()
     {
     }
@@ -72,7 +75,7 @@ class ConexionFacturaSimulada extends PDO
             return new ConsultaFacturaSimulada([[
                 'id' => 1, 'descripcion' => 'Servicio de ingeniería', 'ncm' => '',
                 'cantidad' => 2, 'precio' => 50, 'subtotal' => 100, 'porcentaje_descuento' => 0,
-                'concepto_codigo' => 'SERV', 'concepto_text' => 'Servicios', 'tasa_iva' => 21,
+                'concepto_codigo' => 'SERV', 'concepto_text' => 'Servicios', 'tasa_iva' => $this->tasaGuardada, 'tasa_concepto' => $this->tasaConcepto,
             ]]);
         }
         if (str_contains($query, 'facturas_venta_condiciones_pago')) {
@@ -306,5 +309,14 @@ putenv('APP_ENV=production');
 $facturaLocal = array_replace($factura, ['id_tipo_comprobante' => 1, 'letra' => 'A', 'tipo_comprobante' => 'FACTURA A', 'receptor_condicion_iva_id' => 1, 'receptor_cuit' => '20351290340']);
 $modeloLocal = $preparar->invoke(null, $pdo, $facturaLocal, ['concepto_arca' => 1]);
 comprobarExportacion($modeloLocal['iva_centavos'] === 2100 && $modeloLocal['total_centavos'] === 12100, 'Se alteró el cálculo de la factura A.');
+$pdo->tasaGuardada = 10.5;
+$modeloLocal = $preparar->invoke(null, $pdo, $facturaLocal, ['concepto_arca' => 1]);
+comprobarExportacion($modeloLocal['iva_centavos'] === 1050 && $modeloLocal['total_centavos'] === 11050, 'La preparación fiscal no respetó la tasa guardada.');
+$pdo->tasaConcepto = null;
+rechazarExportacion(static function () use ($preparar, $pdo, $facturaLocal) {
+    $preparar->invoke(null, $pdo, $facturaLocal, ['concepto_arca' => 1]);
+});
+$pdo->tasaGuardada = 21;
+$pdo->tasaConcepto = 21;
 
 echo "OK: validación, facturas A/E, importes, catálogos con entradas nulas, numeración, autorización y conciliación simuladas. Sin conexiones a bases de datos ni a ARCA.\n";

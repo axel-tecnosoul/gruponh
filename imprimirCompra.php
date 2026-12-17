@@ -21,7 +21,7 @@ if (!empty($_POST)) {
 } else {
   $pdo = Database::connect();
   $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-  $sql = "SELECT c.id, c.id_pedido, c.id_cuenta_proveedor, c.fecha_emision, c.fecha_entrega, c.id_forma_pago, c.id_estado_compra, c.nro_revision, c.total, c.comentarios, pe.lugar_entrega, c.id_moneda, c.tipo_cambio_dia, pe.id_proyecto, pe.id_computo, cu.nombre, cu.direccion, cu.telefono, cu.cuit, fp.forma_pago,cu.contacto, c.iva, c.id_tipo_iva, c.descuento, m.moneda FROM compras c inner join pedidos pe on pe.id = c.id_pedido inner join cuentas cu on cu.id = c.id_cuenta_proveedor inner join formas_pago fp on fp.id = c.id_forma_pago LEFT JOIN monedas m ON m.id = c.id_moneda WHERE c.id = ? ";
+  $sql = "SELECT c.id, c.id_pedido, c.id_cuenta_proveedor, c.fecha_emision, c.fecha_entrega, c.id_forma_pago, c.id_estado_compra, c.nro_revision, c.total, c.comentarios, pe.lugar_entrega, c.id_moneda, c.tipo_cambio_dia, pe.id_proyecto, pe.id_computo, cu.nombre, cu.direccion, cu.telefono, cu.cuit, fp.forma_pago,cu.contacto, c.iva, c.id_tipo_iva, ti.tasa AS tasa_iva, c.descuento, m.moneda FROM compras c inner join pedidos pe on pe.id = c.id_pedido inner join cuentas cu on cu.id = c.id_cuenta_proveedor inner join formas_pago fp on fp.id = c.id_forma_pago LEFT JOIN monedas m ON m.id = c.id_moneda LEFT JOIN tipos_iva ti ON ti.id = c.id_tipo_iva WHERE c.id = ? ";
   $q = $pdo->prepare($sql);
   $q->execute([$id]);
   $data = $q->fetch(PDO::FETCH_ASSOC);
@@ -29,17 +29,9 @@ if (!empty($_POST)) {
   //$signo = $data['moneda'] ?: '$';
   $moneda = $data['moneda'];
 
-  $porcentaje_iva = "0%";
-  switch ($data['id_tipo_iva']) {
-      case 2:
-          $porcentaje_iva = "10.5%";
-          break;
-      case 3:
-          $porcentaje_iva = "21%";
-          break;
-      default:
-          $porcentaje_iva = "0%";
-          break;
+  $porcentaje_iva = 'Sin alícuota';
+  if ($data['tasa_iva'] !== null) {
+    $porcentaje_iva = rtrim(rtrim(number_format((float)$data['tasa_iva'], 2, '.', ''), '0'), '.') . '%';
   }
 		
   if (empty($data['id_computo'])) {

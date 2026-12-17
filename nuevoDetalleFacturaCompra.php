@@ -6,6 +6,8 @@
     }
     
     require 'database.php';
+    header('Location: listarFacturasCompra.php');
+    exit;
     
     // Handle DELETE via GET
     if (!empty($_GET['delete'])) {
