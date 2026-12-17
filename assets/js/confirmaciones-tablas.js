@@ -118,6 +118,28 @@ function limpiarConfirmacionesTabla(tabla) {
       evento.preventDefault();
       $(this).removeAttr('href');
       modal.modal('hide');
+      return;
+    }
+    if (modal.attr('data-metodo-confirmacion') === 'post') {
+      evento.preventDefault();
+      var destino = new URL(actual.url, document.baseURI);
+      var formulario = document.createElement('form');
+      formulario.method = 'post';
+      formulario.action = destino.pathname;
+      destino.searchParams.forEach(function(valor, nombre) {
+        var campo = document.createElement('input');
+        campo.type = 'hidden';
+        campo.name = nombre;
+        campo.value = valor;
+        formulario.appendChild(campo);
+      });
+      var token = document.createElement('input');
+      token.type = 'hidden';
+      token.name = 'csrf_token';
+      token.value = modal.attr('data-csrf-token') || '';
+      formulario.appendChild(token);
+      document.body.appendChild(formulario);
+      formulario.submit();
     }
   });
 

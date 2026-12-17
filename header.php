@@ -11,22 +11,26 @@
      padding: 0.30rem; 
 }
     </style>
-<div class="page-main-header">
+<div class="page-main-header<?php
+    if (!empty($sinMenuLateral)) { ?> open<?php
+    } ?>">
         <div class="main-header-right row">
           <div class="main-header-left d-lg-none">
             <div class="logo-wrapper"><a href="dashboard.php"><img src="assets/images/logo.jpg" width="" alt=""></a></div>
-          </div>
-          <div class="mobile-sidebar d-block">
-            <div class="media-body text-right switch-sm"><?php
-              if (isset($menuLateralManual) && $menuLateralManual === true) { ?>
-                <div class="switch">
-                  <button type="button" class="boton-menu-lateral" aria-label="Mostrar menú lateral" aria-expanded="false"><i id="sidebar-toggle" data-feather="align-left"></i></button>
-                </div><?php
-              } else { ?>
-                <label class="switch"><a href="#"><i id="sidebar-toggle" data-feather="align-left"></i></a></label><?php
-              } ?>
-            </div>
-          </div>
+          </div><?php
+          if (empty($sinMenuLateral)) { ?>
+            <div class="mobile-sidebar d-block">
+              <div class="media-body text-right switch-sm"><?php
+                if (isset($menuLateralManual) && $menuLateralManual === true) { ?>
+                  <div class="switch">
+                    <button type="button" class="boton-menu-lateral" aria-label="Mostrar menú lateral" aria-expanded="false"><i id="sidebar-toggle" data-feather="align-left"></i></button>
+                  </div><?php
+                } else { ?>
+                  <label class="switch"><a href="#"><i id="sidebar-toggle" data-feather="align-left"></i></a></label><?php
+                } ?>
+              </div>
+            </div><?php
+          } ?>
           <div class="nav-right col p-0">
             <ul class="nav-menus">
               <li align="left">

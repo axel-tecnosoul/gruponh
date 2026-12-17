@@ -18,7 +18,10 @@ if (!$idFacturaOrigen || $idFacturaOrigen < 1) {
     http_response_code(400);
     exit('Factura de origen inválida.');
 }
-$tipoNota = (string)($_GET['tipo'] ?? '');
+$tipoNota = $_GET['tipo'] ?? '';
+if (!is_string($tipoNota)) {
+    $tipoNota = '';
+}
 if (!in_array($tipoNota, ['credito', 'debito'], true)) {
     http_response_code(400);
     exit('Tipo de nota inválido.');
@@ -37,7 +40,7 @@ $qOrigen = $pdo->prepare(
             ca.receptor_numero_documento, ca.receptor_tipo_documento,
             ca.receptor_condicion_iva, ca.concepto, ca.detalle_comprobante, ca.fecha_servicio_desde,
             ca.fecha_servicio_hasta, ca.fecha_vencimiento_pago,
-            ca.moneda, ca.cotizacion AS cotizacion_arca,
+            ca.moneda, ca.cotizacion AS cotizacion_arca, ca.datos_emisor, ca.datos_receptor, ca.importe_total, ca.fecha_comprobante,
             c.nombre AS cliente, c.razon_social AS razon_social_cliente,
             c.cuit AS cuit_cliente, c.direccion AS direccion_cliente
      FROM facturas_venta fv
@@ -47,24 +50,49 @@ $qOrigen = $pdo->prepare(
 );
 $qOrigen->execute([$idFacturaOrigen]);
 $origen = $qOrigen->fetch(PDO::FETCH_ASSOC);
-$letrasPorTipo = [1 => 'A', 6 => 'B', 11 => 'C'];
+$letrasPorTipo = FacturacionARCA::tiposFacturaVenta();
 if (!$origen || $origen['estado_arca'] !== 'autorizado'
     || (int)$origen['id_estado'] !== 3
     || !isset($letrasPorTipo[(int)$origen['tipo_comprobante']])) {
     Database::disconnect();
     http_response_code(422);
-    exit('La nota solo puede originarse en una factura A, B o C definitiva y autorizada por ARCA.');
+    exit('La nota requiere una factura definitiva y autorizada de un tipo implementado.');
 }
 $letra = $letrasPorTipo[(int)$origen['tipo_comprobante']];
-$codigosNota = [
-    'A' => ['debito' => 2, 'credito' => 3],
-    'B' => ['debito' => 7, 'credito' => 8],
-    'C' => ['debito' => 12, 'credito' => 13],
-];
-$codigoNota = $codigosNota[$letra][$tipoNota];
+$datosTipoOrigen = FacturacionARCA::datosTipoComprobante((int)$origen['tipo_comprobante']);
+$esExportacion = $datosTipoOrigen['exportacion'];
+$esFce = $datosTipoOrigen['fce'];
+$codigoNota = $datosTipoOrigen[$tipoNota];
+$codigosNota = [$letra => ['debito' => $datosTipoOrigen['debito'], 'credito' => $datosTipoOrigen['credito']]];
+$snapshotOrigen = json_decode((string)$origen['detalle_comprobante'], true, 512, JSON_THROW_ON_ERROR);
+$datosEmisorOrigen = json_decode((string)$origen['datos_emisor'], true, 512, JSON_THROW_ON_ERROR);
+$datosReceptorOrigen = json_decode((string)$origen['datos_receptor'], true, 512, JSON_THROW_ON_ERROR);
+if (!is_array($datosEmisorOrigen) || !is_array($datosReceptorOrigen)) {
+    throw new RuntimeException('Los datos fiscales de la factura de origen no son válidos.');
+}
+$datosNotaPost = [];
+if (is_array($_POST['datos_nota'] ?? null)) {
+    $datosNotaPost = $_POST['datos_nota'];
+}
+$datosExportacionNota = $snapshotOrigen['exportacion'] ?? [];
+if ($esExportacion) {
+    $datosExportacionNota['fecha_pago'] = '';
+    $datosExportacionNota['permiso_existente'] = '';
+}
+$unidadesOrigen = [];
+foreach ($snapshotOrigen['items'] ?? [] as $itemOrigen) {
+    $unidadOrigen = $itemOrigen['unidad_medida_exportacion'] ?? $datosExportacionNota['unidad'] ?? null;
+    if ($unidadOrigen !== null) {
+        $unidadesOrigen[(int)$unidadOrigen] = (int)$unidadOrigen;
+    }
+}
 $idLetraNota = derivarIdLetraComprobante($pdo, $codigoNota);
-$nombreNota = $tipoNota === 'credito' ? 'Nota de Crédito ' : 'Nota de Débito ';
-$nombreNota .= $letra;
+$tiposEmitibles = FacturacionARCA::tiposComprobanteEmitibles();
+$nombreNota = $tiposEmitibles[$codigoNota];
+$opcionesAnulacionFce = ['N' => 'No: es un ajuste de la factura'];
+if ($tipoNota === 'credito') {
+    $opcionesAnulacionFce['S'] = 'Sí: corresponde anular la factura';
+}
 
 $qTipos = $pdo->prepare(
     'SELECT codigo, descripcion FROM arca_tipos_comprobante WHERE codigo IN (?, ?, ?)'
@@ -80,13 +108,13 @@ if (!isset($tiposEncontrados[$codigoNota])) {
 function cargarComprobantesAsociablesNota(PDO $pdo, array $origen, int $tipoFactura): array {
     $q = $pdo->prepare(
         "SELECT ca.id, ca.tipo_comprobante, ca.punto_venta, ca.numero_comprobante,
-                ca.fecha_comprobante, fv.numero AS numero_local, c.nombre AS cliente
+                ca.fecha_comprobante, ca.datos_emisor, ca.datos_receptor, fv.numero AS numero_local, c.nombre AS cliente
          FROM comprobantes_arca ca
          INNER JOIN facturas_venta fv ON fv.id = ca.id_factura_venta
          INNER JOIN cuentas c ON c.id = fv.id_cuenta_destino
          WHERE ca.estado = 'autorizado' AND ca.homologacion = ?
            AND ca.emisor_cuit = ? AND ca.receptor_numero_documento = ?
-           AND ca.tipo_comprobante = ? AND ca.id <> ?
+           AND ca.tipo_comprobante = ? AND ca.id <> ? AND fv.id_cuenta_destino = ?
          ORDER BY ca.fecha_comprobante DESC, ca.id DESC"
     );
     $q->execute([
@@ -95,16 +123,12 @@ function cargarComprobantesAsociablesNota(PDO $pdo, array $origen, int $tipoFact
         $origen['receptor_numero_documento'],
         $tipoFactura,
         (int)$origen['id_comprobante_arca'],
+        (int)$origen['id_cuenta_destino'],
     ]);
     return $q->fetchAll(PDO::FETCH_ASSOC);
 }
 
-$tipoFacturaOrigen = array_search($letra, $letrasPorTipo, true);
-if ($tipoFacturaOrigen === false) {
-    Database::disconnect();
-    http_response_code(422);
-    exit('No se pudo determinar la letra de la factura de origen.');
-}
+$tipoFacturaOrigen = (int)$origen['tipo_comprobante'];
 
 if (($_GET['ajax'] ?? '') === 'comprobantes_asociables') {
     header('Content-Type: application/json; charset=utf-8');
@@ -130,24 +154,31 @@ if (!preg_match('/^[a-f0-9]{32}$/D', $claveOperacion)) {
 }
 $error = '';
 $incluirOtrosComprobantes = $_SERVER['REQUEST_METHOD'] === 'POST'
-    && !empty($_POST['incluir_otros_comprobantes']);
-$asociables = $incluirOtrosComprobantes
-    ? cargarComprobantesAsociablesNota($pdo, $origen, (int)$tipoFacturaOrigen)
-    : [];
+    && !$esFce && !empty($_POST['incluir_otros_comprobantes']);
+$asociables = [];
+if ($incluirOtrosComprobantes) {
+    $asociables = cargarComprobantesAsociablesNota($pdo, $origen, (int)$tipoFacturaOrigen);
+}
 $asociableIds = array_merge(
     [(int)$origen['id_comprobante_arca']],
     array_map(static fn(array $row): int => (int)$row['id'], $asociables)
 );
-$selectedAssociatedIds = $incluirOtrosComprobantes
-    ? array_values(array_unique(array_map('intval', (array)($_POST['comprobantes_asociados'] ?? []))))
-    : [(int)$origen['id_comprobante_arca']];
+$selectedAssociatedIds = [(int)$origen['id_comprobante_arca']];
+if ($incluirOtrosComprobantes && is_array($_POST['comprobantes_asociados'] ?? null)) {
+    $selectedAssociatedIds = array_values(array_unique(array_map('intval', $_POST['comprobantes_asociados'])));
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
-        if (!hash_equals($csrfToken, (string)($_POST['csrf_token'] ?? ''))) {
+        if (!is_string($_POST['csrf_token'] ?? null) || !hash_equals($csrfToken, $_POST['csrf_token'])) {
             throw new RuntimeException('La sesión expiró. Vuelva a abrir la nota e intente nuevamente.');
         }
-        $postedOperationKey = (string)($_POST['clave_operacion'] ?? '');
+        foreach (['clave_operacion', 'id_factura_origen', 'tipo_nota', 'fecha_emitida'] as $campoNota) {
+            if (!is_scalar($_POST[$campoNota] ?? null)) {
+                throw new RuntimeException('Los datos de cabecera de la nota no son válidos.');
+            }
+        }
+        $postedOperationKey = (string)$_POST['clave_operacion'];
         $operacionesProcesadas = (array)($_SESSION['nota_fv_operaciones'] ?? []);
         if (preg_match('/^[a-f0-9]{32}$/D', $postedOperationKey)
             && !empty($operacionesProcesadas[$postedOperationKey])) {
@@ -165,9 +196,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new RuntimeException('La emisión ARCA está deshabilitada.');
         }
 
-        $asociados = $incluirOtrosComprobantes
-            ? array_values(array_unique(array_filter(array_map('intval', (array)($_POST['comprobantes_asociados'] ?? [])))))
-            : [(int)$origen['id_comprobante_arca']];
+        $asociados = [(int)$origen['id_comprobante_arca']];
+        if ($incluirOtrosComprobantes) {
+            $asociados = $selectedAssociatedIds;
+        }
         if (!in_array((int)$origen['id_comprobante_arca'], $asociados, true)) {
             throw new RuntimeException('La factura seleccionada debe permanecer asociada a la nota.');
         }
@@ -186,12 +218,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $ivaTotal = 0.0;
         $basesPorTasa = [];
         $qConcepto = $pdo->prepare(
-            'SELECT cc.id, cc.descripcion, COALESCE(ti.tasa, 21) AS tasa
+            'SELECT cc.id, cc.descripcion, ti.tasa AS tasa
              FROM conceptos_contables cc LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva
              WHERE cc.id = ?'
         );
         foreach ($descripciones as $i => $descripcion) {
-            $descripcion = trim((string)$descripcion);
+            if (!is_string($descripcion) || !is_scalar($conceptos[$i] ?? '')
+                || !is_scalar($cantidades[$i] ?? '') || !is_scalar($precios[$i] ?? '')) {
+                throw new RuntimeException('Uno de los renglones de la nota contiene datos inválidos.');
+            }
+            $descripcion = trim($descripcion);
             $idConcepto = filter_var($conceptos[$i] ?? null, FILTER_VALIDATE_INT);
             $cantidad = filter_var($cantidades[$i] ?? null, FILTER_VALIDATE_FLOAT);
             $precio = filter_var($precios[$i] ?? null, FILTER_VALIDATE_FLOAT);
@@ -199,7 +235,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 continue;
             }
             if ($descripcion === '' || !$idConcepto || $cantidad === false || $cantidad <= 0
-                || $precio === false || $precio <= 0) {
+                || $precio === false || $precio < 0 || (!$esExportacion && $precio == 0)) {
                 throw new RuntimeException('Complete descripción, concepto, cantidad y precio positivo en cada renglón.');
             }
             $qConcepto->execute([(int)$idConcepto]);
@@ -208,9 +244,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Uno de los conceptos contables seleccionados ya no existe.');
             }
             $subtotal = round($cantidad * $precio, 2);
-            $tasa = $letra === 'C' || (int)$origen['receptor_condicion_iva'] === 5
-                ? 0.0
-                : (float)$concepto['tasa'];
+            if (!in_array($letra, ['C', 'E'], true) && $concepto['tasa'] === null) {
+                throw new RuntimeException('El concepto contable no tiene una alícuota de IVA asignada.');
+            }
+            $tasa = (float)$concepto['tasa'];
+            if (!in_array($letra, ['C', 'E'], true) && $tasa <= 0) {
+                throw new RuntimeException(mensajeAlicuotaCeroPendiente());
+            }
+            if (in_array($letra, ['C', 'E'], true)) {
+                $tasa = 0;
+            }
+            $unidad = null;
+            if ($esExportacion) {
+                $unidadesRecibidas = $_POST['detalle_unidad'] ?? [];
+                if (!is_array($unidadesRecibidas)) {
+                    throw new RuntimeException('Las unidades de la nota no son validas.');
+                }
+                $unidad = FacturacionExportacionARCA::validarUnidadItem($unidadesRecibidas[$i] ?? null);
+            }
             $lineas[] = [
                 'descripcion' => $descripcion,
                 'id_concepto' => (int)$concepto['id'],
@@ -218,6 +269,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'precio' => $precio,
                 'subtotal' => $subtotal,
                 'tasa' => $tasa,
+                'unidad' => $unidad,
             ];
             if ($tasa > 0) {
                 $key = number_format($tasa, 4, '.', '');
@@ -246,6 +298,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'fecha_vencimiento_pago' => $fecha,
             'comprobantes_asociados' => $asociados,
             'comprobante_origen' => (int)$origen['id_comprobante_arca'],
+            'fce_anulacion' => $_POST['fce_anulacion'] ?? null,
+            'datos_nota' => $_POST['datos_nota'] ?? [],
         ];
 
         $pdo->beginTransaction();
@@ -280,6 +334,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             (int)$_SESSION['user']['id'],
         ]);
         $idNota = (int)$pdo->lastInsertId();
+        if ($esExportacion) {
+            $guardarExportacion = $pdo->prepare('UPDATE facturas_venta SET datos_exportacion = ? WHERE id = ?');
+            $guardarExportacion->execute([json_encode($datosExportacionNota, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $idNota]);
+        }
 
         $qDetalle = $pdo->prepare(
             'INSERT INTO facturas_venta_detalle
@@ -295,6 +353,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $linea['precio'],
                 $linea['subtotal'],
             ]);
+            if ($esExportacion) {
+                $guardarUnidad = $pdo->prepare('UPDATE facturas_venta_detalle SET unidad_medida_exportacion = ? WHERE id = ?');
+                $guardarUnidad->execute([$linea['unidad'], (int)$pdo->lastInsertId()]);
+            }
         }
 
         $qConditions = $pdo->prepare(
@@ -311,6 +373,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
+        FacturacionARCA::recalcularFacturaVenta($pdo, $idNota);
         FacturacionARCA::validarFactura($pdo, $idNota, $arcaInput);
         $qLog = $pdo->prepare(
             "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion, modulo, link)
@@ -329,8 +392,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $pdo = Database::connect();
             $resultado = FacturacionARCA::emitir($pdo, $idNota, $claveOperacion, $arcaInput);
+            $tipoMensaje = 'warning';
+            if ($resultado['estado'] === 'autorizado') {
+                $tipoMensaje = 'success';
+            }
             $_SESSION['factura_arca_mensaje'] = [
-                'tipo' => $resultado['estado'] === 'autorizado' ? 'success' : 'warning',
+                'tipo' => $tipoMensaje,
                 'texto' => $resultado['mensaje'],
             ];
         } catch (Throwable $e) {
@@ -350,6 +417,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $qConceptos = $pdo->query('SELECT id, codigo, descripcion FROM conceptos_contables ORDER BY descripcion');
 $conceptosContables = $qConceptos->fetchAll(PDO::FETCH_ASSOC);
+$conceptosPorCodigo = [];
+foreach ($conceptosContables as $conceptoContable) {
+    $conceptosPorCodigo[(string)$conceptoContable['codigo']] = (int)$conceptoContable['id'];
+}
+$lineasIniciales = [];
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    foreach ((array)($_POST['detalle_descripcion'] ?? []) as $indice => $descripcion) {
+        if (!is_scalar($descripcion)) {
+            $descripcion = '';
+        }
+        $lineasIniciales[] = [
+            'descripcion' => (string)$descripcion,
+            'concepto' => $_POST['detalle_concepto'][$indice] ?? '',
+            'cantidad' => $_POST['detalle_cantidad'][$indice] ?? '',
+            'precio' => $_POST['detalle_precio'][$indice] ?? '',
+            'unidad' => $_POST['detalle_unidad'][$indice] ?? '',
+        ];
+    }
+} else {
+    foreach ($snapshotOrigen['items'] ?? [] as $itemOrigen) {
+        $cantidadOrigen = (float)($itemOrigen['cantidad'] ?? 0);
+        $precioOrigen = 0;
+        if ($cantidadOrigen > 0) {
+            $precioOrigen = round((float)$itemOrigen['total_item'] / $cantidadOrigen, 6);
+        }
+        $lineasIniciales[] = [
+            'descripcion' => (string)($itemOrigen['descripcion'] ?? ''),
+            'concepto' => $conceptosPorCodigo[(string)($itemOrigen['codigo'] ?? '')] ?? '',
+            'cantidad' => $cantidadOrigen,
+            'precio' => $precioOrigen,
+            'unidad' => $itemOrigen['unidad_medida_exportacion'] ?? $datosExportacionNota['unidad'] ?? '',
+        ];
+    }
+}
+
 Database::disconnect();
 ?>
 <!DOCTYPE html>
@@ -357,8 +459,12 @@ Database::disconnect();
 <head>
   <?php include('head_forms.php'); ?>
   <style>
-    .nota-lineas input, .nota-lineas select { min-width: 90px; }
-    .nota-lineas .descripcion { min-width: 220px; }
+    .nota-lineas input, .nota-lineas select {
+      min-width: 90px;
+    }
+    .nota-lineas .descripcion {
+      min-width: 220px;
+    }
   </style>
 </head>
 <body>
@@ -371,7 +477,9 @@ Database::disconnect();
       <div class="container-fluid">
         <?php if ($error !== ''): ?><div class="alert alert-danger"><?=htmlspecialchars($error, ENT_QUOTES, 'UTF-8')?></div><?php endif; ?>
         <form method="post" class="card" id="formNotaVenta">
-          <div class="card-header"><h5>Crear <?=$nombreNota?></h5></div>
+            <div class="card-header">
+              <h5>Crear <?=escaparHtml($nombreNota)?></h5>
+            </div>
           <div class="card-body">
             <input type="hidden" name="csrf_token" value="<?=htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8')?>">
             <input type="hidden" name="clave_operacion" value="<?=htmlspecialchars($claveOperacion, ENT_QUOTES, 'UTF-8')?>">
@@ -381,53 +489,113 @@ Database::disconnect();
               Se conservarán la letra <?=$letra?> y el punto de venta <?=str_pad((string)$origen['punto_venta'], 5, '0', STR_PAD_LEFT)?> de la factura seleccionada. La nota tendrá sus propios importes.
             </div>
             <div class="form-row">
-              <div class="form-group col-md-4"><label>Factura de origen</label><input class="form-control" readonly value="<?=htmlspecialchars($origen['numero_local'], ENT_QUOTES, 'UTF-8')?>"></div>
-              <div class="form-group col-md-4"><label>Receptor</label><input class="form-control" readonly value="<?=htmlspecialchars($origen['razon_social_cliente'] ?: $origen['cliente'], ENT_QUOTES, 'UTF-8')?>"></div>
-              <div class="form-group col-md-4"><label>Fecha de emisión</label><input class="form-control" type="date" name="fecha_emitida" required value="<?=date('Y-m-d')?>" max="<?=date('Y-m-d')?>"></div>
+              <div class="form-group col-md-6">
+                <span class="col-form-label">Factura de origen</span>
+                <p class="form-control-plaintext"><?=escaparHtml((string)$origen['numero_local'])?></p>
+              </div>
+              <div class="form-group col-md-6">
+                <span class="col-form-label">Receptor</span>
+                <p class="form-control-plaintext"><?=escaparHtml((string)$origen['razon_social_cliente'])?></p>
+              </div>
+              <div class="form-group col-md-6">
+                <label for="fechaNota">Fecha de emisión(*)</label>
+                <input id="fechaNota" class="form-control" type="date" name="fecha_emitida" required value="<?=escaparHtml((string)($_POST['fecha_emitida'] ?? date('Y-m-d')))?>" min="<?=escaparHtml((string)$origen['fecha_comprobante'])?>" max="<?=date('Y-m-d')?>">
+              </div><?php
+              if ($esFce) { ?>
+                <div class="form-group col-md-6">
+                  <label for="fceAnulacion">¿La factura fue rechazada por el comprador?(*)</label>
+                  <select id="fceAnulacion" name="fce_anulacion" class="form-control" required>
+                    <option value="">Seleccione...</option><?php
+                    foreach ($opcionesAnulacionFce as $valorAnulacion => $textoAnulacion) { ?>
+                      <option value="<?=$valorAnulacion?>"<?php
+                        if (($_POST['fce_anulacion'] ?? '') === $valorAnulacion) { ?> selected<?php
+                        } ?>><?=escaparHtml($textoAnulacion)?></option><?php
+                    } ?>
+                  </select>
+                </div><?php
+              } ?>
             </div>
 
             <h6>Comprobantes asociados</h6>
-            <p class="text-muted mb-2">La factura de origen se asociará siempre. La búsqueda de otras facturas es opcional.</p>
+            <p class="text-muted mb-2">La factura de origen se asociará siempre.<?php
+              if (!$esFce) { ?> La búsqueda de otras facturas es opcional.<?php
+              } ?></p>
             <div class="alert alert-light py-2">
-              Factura de origen: <strong><?=htmlspecialchars((string)$origen['numero_local'], ENT_QUOTES, 'UTF-8')?></strong>
-              — <?=htmlspecialchars($nombreNota, ENT_QUOTES, 'UTF-8')?>
+              Factura de origen: <strong><?=escaparHtml((string)$origen['numero_local'])?></strong>
+              — <?=escaparHtml($nombreNota)?>
             </div>
-            <div class="custom-control custom-checkbox mb-3">
-              <input class="custom-control-input" type="checkbox" id="incluirOtrosComprobantes" name="incluir_otros_comprobantes" value="1" <?=$incluirOtrosComprobantes ? 'checked' : ''?>>
+            <div class="custom-control custom-checkbox mb-3"<?php
+              if ($esFce) { ?> hidden<?php
+              } ?>>
+              <input class="custom-control-input" type="checkbox" id="incluirOtrosComprobantes" name="incluir_otros_comprobantes" value="1"<?php
+                if ($incluirOtrosComprobantes) { ?> checked<?php
+                } ?>>
               <label class="custom-control-label" for="incluirOtrosComprobantes">Agregar otros comprobantes autorizados asociados</label>
             </div>
-            <div id="comprobantesAsociablesContainer" class="table-responsive mb-4 <?=$incluirOtrosComprobantes ? '' : 'd-none'?>" data-loaded="<?=$incluirOtrosComprobantes ? '1' : '0'?>">
+            <div id="comprobantesAsociablesContainer" class="table-responsive mb-4<?php
+              if (!$incluirOtrosComprobantes) { ?> d-none<?php
+              } ?>" data-loaded="<?=(int)$incluirOtrosComprobantes?>">
               <div id="comprobantesAsociablesEstado" class="text-muted mb-2" role="status"></div>
               <table class="table table-sm table-bordered">
                 <thead><tr><th>Asociar</th><th>Factura</th><th>Tipo</th><th>Punto de venta / N.º ARCA</th><th>Fecha</th></tr></thead>
-                <tbody id="comprobantesAsociablesBody">
-                <?php foreach ($asociables as $asociable):
-                  $tipoOriginal = ['A' => 'Factura A', 'B' => 'Factura B', 'C' => 'Factura C'][$letrasPorTipo[(int)$asociable['tipo_comprobante']] ?? ''] ?? 'Factura';
-                  $comprobanteSeleccionado = in_array((int)$asociable['id'], $selectedAssociatedIds, true); ?>
-                  <tr>
-                    <td class="text-center"><input type="checkbox" name="comprobantes_asociados[]" value="<?=(int)$asociable['id']?>" <?=$comprobanteSeleccionado ? 'checked' : ''?>></td>
-                    <td><?=htmlspecialchars((string)$asociable['numero_local'], ENT_QUOTES, 'UTF-8')?></td>
-                    <td><?=htmlspecialchars($tipoOriginal, ENT_QUOTES, 'UTF-8')?></td>
-                    <td><?=str_pad((string)$asociable['punto_venta'], 5, '0', STR_PAD_LEFT)?> / <?=str_pad((string)$asociable['numero_comprobante'], 8, '0', STR_PAD_LEFT)?></td>
-                    <td><?=!empty($asociable['fecha_comprobante']) ? date('d/m/Y', strtotime($asociable['fecha_comprobante'])) : '—'?></td>
-                  </tr>
-                <?php endforeach; ?>
-                <?php if ($incluirOtrosComprobantes && !$asociables): ?>
-                  <tr class="js-sin-comprobantes"><td colspan="5" class="text-muted">No se encontraron otras facturas autorizadas de la misma letra y CUIT receptor.</td></tr>
-                <?php endif; ?>
+                <tbody id="comprobantesAsociablesBody"><?php
+                  foreach ($asociables as $asociable) { ?>
+                    <tr>
+                      <td class="text-center">
+                        <label class="sr-only" for="asociar_<?=(int)$asociable['id']?>">Asociar factura <?=escaparHtml((string)$asociable['numero_local'])?></label>
+                        <input id="asociar_<?=(int)$asociable['id']?>" type="checkbox" name="comprobantes_asociados[]" value="<?=(int)$asociable['id']?>"<?php
+                          if (in_array((int)$asociable['id'], $selectedAssociatedIds, true)) { ?> checked<?php
+                          } ?>>
+                      </td>
+                      <td><?=escaparHtml((string)$asociable['numero_local'])?></td>
+                      <td><?=escaparHtml($tiposEmitibles[(int)$asociable['tipo_comprobante']] ?? 'Factura')?></td>
+                      <td><?=str_pad((string)(int)$asociable['punto_venta'], 5, '0', STR_PAD_LEFT)?> / <?=str_pad((string)(int)$asociable['numero_comprobante'], 8, '0', STR_PAD_LEFT)?></td>
+                      <td><?php
+                        if (!empty($asociable['fecha_comprobante'])) { ?>
+                          <?=date('d/m/Y', strtotime($asociable['fecha_comprobante']))?><?php
+                        } else { ?>
+                          —<?php
+                        } ?>
+                      </td>
+                    </tr><?php
+                  }
+                  if ($incluirOtrosComprobantes && !$asociables) { ?>
+                    <tr class="js-sin-comprobantes">
+                      <td colspan="5" class="text-muted">No se encontraron otras facturas autorizadas de la misma letra y CUIT receptor.</td>
+                    </tr><?php
+                  } ?>
                 </tbody>
               </table>
             </div>
             <?php // La factura de origen se envía siempre, aunque no se busquen comprobantes adicionales. ?>
             <input type="hidden" name="comprobantes_asociados[]" value="<?=(int)$origen['id_comprobante_arca']?>">
 
+            <div id="datosDiferentesNota" class="d-none mb-4">
+              <h6>Datos de las facturas asociadas</h6>
+              <div class="form-row" id="camposDiferentesNota"></div>
+            </div>
+
             <div class="d-flex justify-content-between align-items-center mb-2">
               <h6 class="mb-0">Renglones de la nota</h6>
               <button type="button" class="btn btn-sm btn-outline-primary" id="agregarLinea">Agregar renglón</button>
-            </div>
+            </div><?php
+            if ($esExportacion) { ?>
+              <p id="estadoUnidadesNota" class="text-muted" role="status"></p><?php
+            } ?>
             <div class="table-responsive">
               <table class="table table-sm table-bordered nota-lineas" id="tablaLineas">
-                <thead><tr><th>Descripción</th><th>Concepto</th><th>Cantidad</th><th>Precio unitario</th><th></th></tr></thead>
+                <thead>
+                  <tr>
+                    <th>Descripción</th>
+                    <th>Concepto</th>
+                    <th>Cantidad</th>
+                    <th>Precio unitario</th><?php
+                    if ($esExportacion) { ?>
+                      <th>Unidad para facturar</th><?php
+                    } ?>
+                    <th></th>
+                  </tr>
+                </thead>
                 <tbody></tbody>
               </table>
             </div>
@@ -444,12 +612,54 @@ Database::disconnect();
 </div>
 <template id="plantillaLinea">
   <tr>
-    <td><input class="form-control descripcion" name="detalle_descripcion[]" maxlength="255" required></td>
-    <td><select class="form-control" name="detalle_concepto[]" required><option value="">Seleccione...</option><?php foreach ($conceptosContables as $concepto): ?><option value="<?=(int)$concepto['id']?>"><?=htmlspecialchars($concepto['codigo'] . ' — ' . $concepto['descripcion'], ENT_QUOTES, 'UTF-8')?></option><?php endforeach; ?></select></td>
-    <td><input class="form-control" type="number" name="detalle_cantidad[]" min="0.01" step="0.01" required></td>
-    <td><input class="form-control" type="number" name="detalle_precio[]" min="0.01" step="0.01" required></td>
-    <td><button type="button" class="btn btn-sm btn-outline-danger quitar-linea" aria-label="Quitar renglón">×</button></td>
+    <td>
+      <label class="sr-only" data-etiqueta="descripcion">Descripción</label>
+      <input class="form-control descripcion" name="detalle_descripcion[]" maxlength="255" data-campo="descripcion" required>
+    </td>
+    <td>
+      <label class="sr-only" data-etiqueta="concepto">Concepto</label>
+      <select class="form-control" name="detalle_concepto[]" data-campo="concepto" required>
+        <option value="">Seleccione...</option><?php
+        foreach ($conceptosContables as $concepto) { ?>
+          <option value="<?=(int)$concepto['id']?>"><?=escaparHtml($concepto['codigo'] . ' — ' . $concepto['descripcion'])?></option><?php
+        } ?>
+      </select>
+    </td>
+    <td>
+      <label class="sr-only" data-etiqueta="cantidad">Cantidad</label>
+      <input class="form-control" type="number" name="detalle_cantidad[]" min="0.000001" step="0.000001" data-campo="cantidad" required>
+    </td>
+    <td>
+      <label class="sr-only" data-etiqueta="precio">Precio unitario</label>
+      <input class="form-control" type="number" name="detalle_precio[]" min="0" step="0.000001" data-campo="precio" required>
+    </td><?php
+    if ($esExportacion) { ?>
+      <td>
+        <label class="sr-only" data-etiqueta="unidad">Unidad para facturar</label>
+        <select class="form-control" name="detalle_unidad[]" data-campo="unidad" required>
+          <option value="">Seleccione...</option><?php
+          foreach ($unidadesOrigen as $unidadOrigen) { ?>
+            <option value="<?=$unidadOrigen?>">Código <?=$unidadOrigen?></option><?php
+          } ?>
+        </select>
+      </td><?php
+    } ?>
+    <td>
+      <button type="button" class="btn btn-sm btn-outline-danger quitar-linea" title="Quitar renglón" aria-label="Quitar renglón">
+        <i class="fa fa-trash" aria-hidden="true"></i>
+      </button>
+    </td>
   </tr>
+</template>
+<template id="plantillaDatoNota">
+  <div class="form-group col-md-6">
+    <label></label>
+    <input type="text" class="form-control">
+    <div class="variantes-campo mt-2">
+      <small>Valores encontrados</small>
+      <ul class="mb-0"></ul>
+    </div>
+  </div>
 </template>
 <script src="assets/js/jquery-3.2.1.min.js"></script>
 <script src="assets/js/bootstrap/popper.min.js"></script>
@@ -467,9 +677,75 @@ Database::disconnect();
     const $comprobantesContainer = $('#comprobantesAsociablesContainer');
     const $comprobantesBody = $('#comprobantesAsociablesBody');
     const $comprobantesEstado = $('#comprobantesAsociablesEstado');
-    const tiposFactura = {1: 'Factura A', 6: 'Factura B', 11: 'Factura C'};
+    const tiposFactura = <?=json_encode(FacturacionARCA::tiposComprobanteEmitibles(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
+    const camposDatosNota = <?=json_encode(camposEditablesNotaVenta(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
+    const datosOrigenNota = <?=json_encode(['emisor' => $datosEmisorOrigen, 'receptor' => $datosReceptorOrigen], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+    let comprobantesDatosNota = <?=json_encode($asociables, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+    const valoresNota = <?=json_encode($datosNotaPost, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_FORCE_OBJECT | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+
+    function actualizarDatosNota() {
+      $('#camposDiferentesNota input').each(function() {
+        const parte = $(this).data('parte');
+        const campo = $(this).data('campo');
+        if (!valoresNota[parte] || typeof valoresNota[parte] !== 'object') {
+          valoresNota[parte] = {};
+        }
+        valoresNota[parte][campo] = this.value;
+      });
+      const seleccionados = new Set($comprobantesBody.find('input[name="comprobantes_asociados[]"]:checked').map(function() {
+        return String(this.value);
+      }).get());
+      const comprobantes = [datosOrigenNota];
+      comprobantesDatosNota.forEach(function(comprobante) {
+        if (!seleccionados.has(String(comprobante.id))) {
+          return;
+        }
+        try {
+          comprobantes.push({ emisor: JSON.parse(comprobante.datos_emisor), receptor: JSON.parse(comprobante.datos_receptor) });
+        } catch (error) {
+          $comprobantesEstado.text('No se pudieron leer los datos fiscales de una factura asociada.');
+        }
+      });
+      const $contenedor = $('#camposDiferentesNota').empty();
+      Object.keys(camposDatosNota).forEach(function(parte) {
+        Object.keys(camposDatosNota[parte]).forEach(function(campo) {
+          const valores = Array.from(new Set(comprobantes.map(function(comprobante) {
+            return String((comprobante[parte] || {})[campo] || '');
+          })));
+          if (valores.length < 2) {
+            return;
+          }
+          const $bloque = $($('#plantillaDatoNota')[0].content.cloneNode(true));
+          const id = 'dato_nota_' + parte + '_' + campo;
+          const $input = $bloque.find('input');
+          $bloque.find('label').attr('for', id).text(camposDatosNota[parte][campo]);
+          $input.attr({ id: id, name: 'datos_nota[' + parte + '][' + campo + ']' }).data({ parte: parte, campo: campo });
+          if (campo === 'fecha_inicio_actividades') {
+            $input.attr('type', 'date');
+          }
+          let valorInicial = valores[0];
+          if (valoresNota[parte] && typeof valoresNota[parte][campo] === 'string') {
+            valorInicial = valoresNota[parte][campo];
+          }
+          $input.val(valorInicial);
+          valores.forEach(function(valor) {
+            let etiquetaValor = valor || 'Sin dato';
+            if (campo === 'fecha_inicio_actividades' && /^\d{4}-\d{2}-\d{2}$/.test(valor)) {
+              const fecha = valor.split('-');
+              etiquetaValor = fecha[2] + '/' + fecha[1] + '/' + fecha[0];
+            }
+            const $boton = $('<button>', { type: 'button', class: 'btn btn-link btn-sm p-0 text-left', text: etiquetaValor });
+            $boton.on('click', function() { $input.val(valor).trigger('change'); });
+            $('<li>').append($boton).appendTo($bloque.find('ul'));
+          });
+          $contenedor.append($bloque);
+        });
+      });
+      $('#datosDiferentesNota').toggleClass('d-none', !$contenedor.children().length);
+    }
 
     function renderComprobantesAsociables(comprobantes) {
+      comprobantesDatosNota = comprobantes;
       $comprobantesBody.empty();
       if (!comprobantes.length) {
         $('<tr>').append($('<td>', {
@@ -477,49 +753,62 @@ Database::disconnect();
           class: 'text-muted',
           text: 'No se encontraron otras facturas autorizadas de la misma letra y CUIT receptor.'
         })).appendTo($comprobantesBody);
+        actualizarDatosNota();
         return;
       }
 
       comprobantes.forEach(function(comprobante) {
         const fechaRaw = String(comprobante.fecha_comprobante || '').substring(0, 10);
         const fechaPartes = fechaRaw.split('-');
-        const fecha = fechaPartes.length === 3 ? fechaPartes[2] + '/' + fechaPartes[1] + '/' + fechaPartes[0] : '—';
+        var fecha = '—';
+        if (fechaPartes.length === 3) {
+          fecha = fechaPartes[2] + '/' + fechaPartes[1] + '/' + fechaPartes[0];
+        }
         const tipo = tiposFactura[Number(comprobante.tipo_comprobante)] || 'Factura';
         const puntoVenta = String(comprobante.punto_venta || '').padStart(5, '0');
         const numero = String(comprobante.numero_comprobante || '').padStart(8, '0');
         const $checkbox = $('<input>', {
           type: 'checkbox',
+          id: 'asociar_' + Number(comprobante.id),
           name: 'comprobantes_asociados[]',
           value: Number(comprobante.id)
         });
         const $row = $('<tr>');
-        $('<td>', {class: 'text-center'}).append($checkbox).appendTo($row);
+        const $etiqueta = $('<label>', {class: 'sr-only', for: $checkbox.attr('id'), text: 'Asociar factura ' + comprobante.numero_local});
+        $('<td>', {class: 'text-center'}).append($etiqueta, $checkbox).appendTo($row);
         $('<td>').text(comprobante.numero_local || '').appendTo($row);
         $('<td>').text(tipo).appendTo($row);
         $('<td>').text(puntoVenta + ' / ' + numero).appendTo($row);
         $('<td>').text(fecha).appendTo($row);
         $row.appendTo($comprobantesBody);
       });
+      actualizarDatosNota();
     }
+
+    $comprobantesBody.on('change', 'input[name="comprobantes_asociados[]"]', actualizarDatosNota);
+    actualizarDatosNota();
 
     $incluirOtros.on('change', function() {
       if (!this.checked) {
         $comprobantesContainer.addClass('d-none').attr('data-loaded', '0');
         $comprobantesBody.empty();
         $comprobantesEstado.text('');
+        actualizarDatosNota();
         return;
       }
 
       $comprobantesContainer.removeClass('d-none');
-      if ($comprobantesContainer.attr('data-loaded') === '1') return;
+      if ($comprobantesContainer.attr('data-loaded') === '1') {
+        return;
+      }
 
       $comprobantesEstado.text('Buscando comprobantes autorizados…');
       $.ajax({
         url: 'nuevaNotaFacturaVenta.php',
         method: 'GET',
         data: {
-          id: <?= (int)$idFacturaOrigen ?>,
-          tipo: <?= json_encode($tipoNota) ?>,
+          id: <?=(int)$idFacturaOrigen?>,
+          tipo: <?=json_encode($tipoNota)?>,
           ajax: 'comprobantes_asociables'
         },
         dataType: 'json'
@@ -528,27 +817,83 @@ Database::disconnect();
           $comprobantesEstado.text((data && data.error) || 'No se pudieron cargar los comprobantes.');
           return;
         }
+        $comprobantesEstado.text('');
         renderComprobantesAsociables(data);
         $comprobantesContainer.attr('data-loaded', '1');
-        $comprobantesEstado.text('');
       }).fail(function(xhr) {
         const respuesta = xhr.responseJSON;
         $comprobantesEstado.text((respuesta && respuesta.error) || 'No se pudieron cargar los comprobantes. Intente nuevamente.');
       });
     });
 
-    function agregarLinea() {
-      $('#tablaLineas tbody').append(document.importNode($('#plantillaLinea')[0].content, true));
+    var indiceLinea = 0;
+    function agregarLinea(datos) {
+      var fila = document.importNode(document.getElementById('plantillaLinea').content, true);
+      fila.querySelectorAll('[data-campo]').forEach(function(campo) {
+        var nombre = campo.dataset.campo;
+        campo.id = 'nota_linea_' + indiceLinea + '_' + nombre;
+        fila.querySelector('[data-etiqueta="' + nombre + '"]').htmlFor = campo.id;
+        if (datos && datos[nombre] !== undefined && datos[nombre] !== null) {
+          campo.value = datos[nombre];
+        }
+      });
+      document.querySelector('#tablaLineas tbody').appendChild(fila);
+      indiceLinea++;
     }
-    $('#agregarLinea').on('click', agregarLinea);
+    $('#agregarLinea').on('click', function() {
+      agregarLinea({});
+    });
     $(document).on('click', '.quitar-linea', function() {
-      if ($('#tablaLineas tbody tr').length > 1) $(this).closest('tr').remove();
-      else $(this).closest('tr').find('input, select').val('');
+      if ($('#tablaLineas tbody tr').length > 1) {
+        $(this).closest('tr').remove();
+      } else {
+        $(this).closest('tr').find('input, select').val('');
+      }
     });
     $('#formNotaVenta').on('submit', function() {
       $(this).find('button[type="submit"]').prop('disabled', true).text('Procesando…');
     });
-    agregarLinea();
+    var lineasIniciales = <?=json_encode($lineasIniciales, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
+    lineasIniciales.forEach(agregarLinea);
+    if (!lineasIniciales.length) {
+      agregarLinea({});
+    }
+    if (document.getElementById('estadoUnidadesNota')) {
+      var estadoUnidades = $('#estadoUnidadesNota');
+      estadoUnidades.text('Cargando unidades para facturar…');
+      $.ajax({
+        url: 'consultarCatalogosExportacionARCA.php',
+        method: 'POST',
+        dataType: 'json',
+        data: {
+          id_empresa: <?=(int)$origen['id_empresa']?>,
+          csrf_token: <?=json_encode($csrfToken)?>,
+          actualizar: '0'
+        }
+      }).done(function(datos) {
+        if (!datos.ok || !Array.isArray(datos.unidades)) {
+          estadoUnidades.text(datos.error || 'No se pudieron cargar las unidades.');
+          return;
+        }
+        var controlesUnidad = Array.from(document.querySelectorAll('#tablaLineas [data-campo="unidad"]'));
+        controlesUnidad.push(document.getElementById('plantillaLinea').content.querySelector('[data-campo="unidad"]'));
+        controlesUnidad.forEach(function(control) {
+          var seleccion = control.value;
+          control.replaceChildren(new Option('Seleccione...', ''));
+          datos.unidades.forEach(function(unidad) {
+            control.appendChild(new Option(unidad.descripcion, unidad.codigo));
+          });
+          control.value = seleccion;
+        });
+        estadoUnidades.text('');
+      }).fail(function(xhr) {
+        var mensaje = 'No se pudieron cargar las unidades. Se conservan las de la factura original.';
+        if (xhr.responseJSON && xhr.responseJSON.error) {
+          mensaje = xhr.responseJSON.error;
+        }
+        estadoUnidades.text(mensaje).removeClass('text-muted').addClass('text-warning');
+      });
+    }
   });
 </script>
 </body>

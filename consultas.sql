@@ -1506,3 +1506,173 @@ WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) =
 INSERT INTO `estados_proyecto` (`estado`)
 SELECT 'En Stock' FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) = 'EN STOCK');
+-- ARCA: identificar el documento sin volver a cargar el numero de la cuenta.
+SET @documento_cuenta_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cuentas' AND COLUMN_NAME = 'tipo_documento_arca');
+SET @documento_cuenta_sql = IF(@documento_cuenta_existe = 0,
+    'ALTER TABLE cuentas ADD COLUMN tipo_documento_arca SMALLINT UNSIGNED NULL', 'SELECT 1');
+PREPARE documento_cuenta FROM @documento_cuenta_sql;
+EXECUTE documento_cuenta;
+DEALLOCATE PREPARE documento_cuenta;
+
+
+-- Facturación ARCA: conservar concepto y fechas en los borradores.
+-- Ejecutar este bloque manualmente antes de usar la versión actualizada.
+SET @campo_borrador_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturas_venta' AND COLUMN_NAME = 'concepto_arca');
+SET @campo_borrador_sql = IF(@campo_borrador_existe = 0,
+    'ALTER TABLE facturas_venta ADD COLUMN concepto_arca TINYINT UNSIGNED NULL', 'SELECT 1');
+PREPARE campo_borrador FROM @campo_borrador_sql;
+EXECUTE campo_borrador;
+DEALLOCATE PREPARE campo_borrador;
+
+SET @campo_borrador_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturas_venta' AND COLUMN_NAME = 'fecha_servicio_desde');
+SET @campo_borrador_sql = IF(@campo_borrador_existe = 0,
+    'ALTER TABLE facturas_venta ADD COLUMN fecha_servicio_desde DATE NULL', 'SELECT 1');
+PREPARE campo_borrador FROM @campo_borrador_sql;
+EXECUTE campo_borrador;
+DEALLOCATE PREPARE campo_borrador;
+
+SET @campo_borrador_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturas_venta' AND COLUMN_NAME = 'fecha_servicio_hasta');
+SET @campo_borrador_sql = IF(@campo_borrador_existe = 0,
+    'ALTER TABLE facturas_venta ADD COLUMN fecha_servicio_hasta DATE NULL', 'SELECT 1');
+PREPARE campo_borrador FROM @campo_borrador_sql;
+EXECUTE campo_borrador;
+DEALLOCATE PREPARE campo_borrador;
+
+SET @campo_borrador_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturas_venta' AND COLUMN_NAME = 'fecha_vencimiento_pago');
+SET @campo_borrador_sql = IF(@campo_borrador_existe = 0,
+    'ALTER TABLE facturas_venta ADD COLUMN fecha_vencimiento_pago DATE NULL', 'SELECT 1');
+PREPARE campo_borrador FROM @campo_borrador_sql;
+EXECUTE campo_borrador;
+DEALLOCATE PREPARE campo_borrador;
+
+-- ARCA: modalidad A, reutilizando el CBU existente del emisor.
+SET @modalidad_a_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'empresas' AND COLUMN_NAME = 'modalidad_factura_a');
+SET @modalidad_a_sql = IF(@modalidad_a_existe = 0,
+    'ALTER TABLE empresas ADD COLUMN modalidad_factura_a VARCHAR(12) NOT NULL DEFAULT ''comun''', 'SELECT 1');
+PREPARE modalidad_a FROM @modalidad_a_sql;
+EXECUTE modalidad_a;
+DEALLOCATE PREPARE modalidad_a;
+
+-- Ampliar el catalogo existente sin cambiar sus identificadores locales.
+INSERT INTO condiciones_iva (condicion_iva) SELECT 'Proveedor del Exterior'
+WHERE NOT EXISTS (SELECT 1 FROM condiciones_iva WHERE condicion_iva = 'Proveedor del Exterior');
+INSERT INTO condiciones_iva (condicion_iva) SELECT 'Cliente del Exterior'
+WHERE NOT EXISTS (SELECT 1 FROM condiciones_iva WHERE condicion_iva = 'Cliente del Exterior');
+INSERT INTO condiciones_iva (condicion_iva) SELECT 'IVA Liberado - Ley N° 19.640'
+WHERE NOT EXISTS (SELECT 1 FROM condiciones_iva WHERE condicion_iva = 'IVA Liberado - Ley N° 19.640');
+INSERT INTO condiciones_iva (condicion_iva) SELECT 'Monotributista Social'
+WHERE NOT EXISTS (SELECT 1 FROM condiciones_iva WHERE condicion_iva = 'Monotributista Social');
+INSERT INTO condiciones_iva (condicion_iva) SELECT 'IVA No Alcanzado'
+WHERE NOT EXISTS (SELECT 1 FROM condiciones_iva WHERE condicion_iva = 'IVA No Alcanzado');
+INSERT INTO condiciones_iva (condicion_iva) SELECT 'Monotributo Trabajador Independiente Promovido'
+WHERE NOT EXISTS (SELECT 1 FROM condiciones_iva WHERE condicion_iva = 'Monotributo Trabajador Independiente Promovido');
+INSERT INTO arca_tipos_comprobante (codigo, descripcion, fecha_desde, fecha_hasta) VALUES (51, 'Factura A con leyenda Operación sujeta a retención', '', '')
+ON DUPLICATE KEY UPDATE descripcion = VALUES(descripcion);
+INSERT INTO arca_tipos_comprobante (codigo, descripcion, fecha_desde, fecha_hasta) VALUES (52, 'Nota de Débito A con leyenda Operación sujeta a retención', '', '')
+ON DUPLICATE KEY UPDATE descripcion = VALUES(descripcion);
+INSERT INTO arca_tipos_comprobante (codigo, descripcion, fecha_desde, fecha_hasta) VALUES (53, 'Nota de Crédito A con leyenda Operación sujeta a retención', '', '')
+ON DUPLICATE KEY UPDATE descripcion = VALUES(descripcion);
+
+-- ARCA: clasificacion de regimenes importados de Bejerman. No crea tablas.
+-- Ejecutar manualmente antes de importar el Excel o configurar su tratamiento fiscal.
+SET @campo_regimen_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'regimenes_facturacion' AND COLUMN_NAME = 'clase_impuesto_bejerman');
+SET @campo_regimen_sql = IF(@campo_regimen_existe = 0,
+    'ALTER TABLE regimenes_facturacion ADD COLUMN clase_impuesto_bejerman TINYINT UNSIGNED NULL', 'SELECT 1');
+PREPARE campo_regimen FROM @campo_regimen_sql;
+EXECUTE campo_regimen;
+DEALLOCATE PREPARE campo_regimen;
+
+SET @campo_regimen_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'regimenes_facturacion' AND COLUMN_NAME = 'tipo_regimen_bejerman');
+SET @campo_regimen_sql = IF(@campo_regimen_existe = 0,
+    'ALTER TABLE regimenes_facturacion ADD COLUMN tipo_regimen_bejerman TINYINT UNSIGNED NULL', 'SELECT 1');
+PREPARE campo_regimen FROM @campo_regimen_sql;
+EXECUTE campo_regimen;
+DEALLOCATE PREPARE campo_regimen;
+
+SET @campo_regimen_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'regimenes_facturacion' AND COLUMN_NAME = 'computo_venta_bejerman');
+SET @campo_regimen_sql = IF(@campo_regimen_existe = 0,
+    'ALTER TABLE regimenes_facturacion ADD COLUMN computo_venta_bejerman TINYINT UNSIGNED NULL', 'SELECT 1');
+PREPARE campo_regimen FROM @campo_regimen_sql;
+EXECUTE campo_regimen;
+DEALLOCATE PREPARE campo_regimen;
+
+SET @campo_regimen_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'regimenes_facturacion' AND COLUMN_NAME = 'habilitado_bejerman');
+SET @campo_regimen_sql = IF(@campo_regimen_existe = 0,
+    'ALTER TABLE regimenes_facturacion ADD COLUMN habilitado_bejerman TINYINT UNSIGNED NULL', 'SELECT 1');
+PREPARE campo_regimen FROM @campo_regimen_sql;
+EXECUTE campo_regimen;
+DEALLOCATE PREPARE campo_regimen;
+
+SET @campo_regimen_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'regimenes_facturacion' AND COLUMN_NAME = 'codigo_tributo_arca');
+SET @campo_regimen_sql = IF(@campo_regimen_existe = 0,
+    'ALTER TABLE regimenes_facturacion ADD COLUMN codigo_tributo_arca SMALLINT UNSIGNED NULL', 'SELECT 1');
+PREPARE campo_regimen FROM @campo_regimen_sql;
+EXECUTE campo_regimen;
+DEALLOCATE PREPARE campo_regimen;
+
+-- Facturas de compra: conservar la alícuota aplicada a cada ítem.
+ALTER TABLE facturas_compra_detalle ADD COLUMN tasa_iva DECIMAL(6,2) NULL;
+
+-- Facturas de venta: conservar la alícuota aplicada a cada ítem.
+ALTER TABLE facturas_venta_detalle ADD COLUMN tasa_iva DECIMAL(6,2) NULL;
+
+-- Completar las alícuotas soportadas por el sistema, sin modificar las existentes.
+INSERT INTO tipos_iva (tasa) SELECT 0.00 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 0.00);
+INSERT INTO tipos_iva (tasa) SELECT 2.50 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 2.50);
+INSERT INTO tipos_iva (tasa) SELECT 5.00 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 5.00);
+INSERT INTO tipos_iva (tasa) SELECT 10.50 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 10.50);
+INSERT INTO tipos_iva (tasa) SELECT 21.00 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 21.00);
+INSERT INTO tipos_iva (tasa) SELECT 27.00 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM tipos_iva WHERE tasa = 27.00);
+
+-- Verificar la definición de la columna antes de ejecutar: el esquema de referencia
+-- la define como DOUBLE NOT NULL. MODIFY debe conservar su definición vigente.
+ALTER TABLE facturas_compra_detalle
+  MODIFY COLUMN precio DOUBLE NOT NULL
+  COMMENT 'La carga actual guarda 0; los precios se almacenan por imputación. El informe de centros de costo aún consulta esta columna y puede mostrar 0.';
+
+-- Caso 5.2. Aplicar antes de habilitar reintentos con números compartidos.
+-- Mantener la garantía de un único comprobante autorizado por número y serie.
+SET @alta_columna_numero_cae := IF(EXISTS(
+    SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE()
+    AND table_name = 'comprobantes_arca' AND column_name = 'numero_comprobante_activo'
+), 'MODIFY', 'ADD');
+SET @quitar_indice_numero_anterior := IF(EXISTS(
+    SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE()
+    AND table_name = 'comprobantes_arca' AND index_name = 'uq_comprobante_fiscal'
+), ', DROP INDEX uq_comprobante_fiscal', '');
+SET @crear_indice_numero_cae := IF(EXISTS(
+    SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE()
+    AND table_name = 'comprobantes_arca' AND index_name = 'uq_comprobante_fiscal_activo'
+), '', ', ADD UNIQUE KEY uq_comprobante_fiscal_activo (homologacion, emisor_cuit, punto_venta, tipo_comprobante, numero_comprobante_activo)');
+SET @migracion_numero_cae := CONCAT(
+    'ALTER TABLE comprobantes_arca MODIFY estado ENUM(''pendiente'',''enviando'',''autorizado'',''rechazado'',''incierto'',''descartado'') NOT NULL DEFAULT ''pendiente'', ',
+    @alta_columna_numero_cae, ' numero_comprobante_activo BIGINT UNSIGNED GENERATED ALWAYS AS ',
+    '(CASE WHEN estado = ''autorizado'' THEN numero_comprobante ELSE NULL END) STORED',
+    @quitar_indice_numero_anterior, @crear_indice_numero_cae
+);
+PREPARE migracion_numero_cae FROM @migracion_numero_cae;
+EXECUTE migracion_numero_cae;
+DEALLOCATE PREPARE migracion_numero_cae;
+
+
+-- Proyectos: revisar si el campo facturado se utiliza.
+ALTER TABLE proyectos
+    MODIFY COLUMN facturado BOOLEAN NULL DEFAULT NULL
+    COMMENT 'Campo sin uso identificado. Se utiliza?';

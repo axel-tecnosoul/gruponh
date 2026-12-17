@@ -5,6 +5,7 @@ if (empty($_SESSION['user'])) {
   die("Redirecting to index.php");
 }
 require 'database.php';
+require 'detalleFacturaCompra.php';
 
 $id = !empty($_GET['id']) ? (int)$_GET['id'] : null;
 if (!$id) {
@@ -44,24 +45,10 @@ $qOC = $pdo->prepare("SELECT fcxc.id_compra, c.nro_oc
 $qOC->execute([$id]);
 $ocs = $qOC->fetchAll(PDO::FETCH_ASSOC);
 
-$qDet = $pdo->prepare("SELECT d.*, cc.descripcion AS concepto_text
-    FROM facturas_compra_detalle d
-    INNER JOIN conceptos_contables cc ON cc.id = d.id_concepto_contable
-    WHERE d.id_factura_compra = ?");
-$qDet->execute([$id]);
-$detalles = $qDet->fetchAll(PDO::FETCH_ASSOC);
-
-$detallesConImputaciones = [];
-foreach ($detalles as $det) {
-  $qImp = $pdo->prepare("SELECT fcdx.cantidad, fcdx.precio, m.concepto, c.nro_oc
-      FROM facturas_compra_detalle_x_compras_detalle fcdx
-      INNER JOIN compras_detalle cd ON cd.id = fcdx.id_compra_detalle
-      INNER JOIN materiales m ON m.id = cd.id_material
-      INNER JOIN compras c ON c.id = cd.id_compra
-      WHERE fcdx.id_factura_compra_detalle = ?");
-  $qImp->execute([$det['id']]);
-  $det['imputaciones'] = $qImp->fetchAll(PDO::FETCH_ASSOC);
-  $detallesConImputaciones[] = $det;
+$detallesConImputaciones = obtenerDetallesFacturaCompra($pdo, $id);
+$sumaSubtotal = 0;
+foreach ($detallesConImputaciones as $detalle) {
+  $sumaSubtotal += (float)$detalle['subtotal'];
 }
 
 $qRet = $pdo->prepare("SELECT r.*, COALESCE(r.regimen_text, r.codigo, r.articulo, '') AS regimen_text
@@ -80,6 +67,7 @@ function fmt($val) {
 <html lang="es">
 <head>
   <?php include('head_forms.php'); ?>
+  <link rel="stylesheet" href="assets/css/detalle-factura-compra.css?v=<?=filemtime(__DIR__ . '/assets/css/detalle-factura-compra.css')?>">
   <style>
     .ver-factura .form-control-plaintext { padding-top: 0; padding-bottom: 0; }
   </style>
@@ -165,61 +153,26 @@ function fmt($val) {
 
                   <!-- DETALLE -->
                   <h6 class="mb-3 font-weight-bold">Detalle de Factura</h6>
-                  <?php if (!empty($detallesConImputaciones)): ?>
-                    <?php $sumaSubtotal = 0; ?>
+                  <?php if (!empty($detallesConImputaciones)) { ?>
                     <div class="table-responsive">
-                      <table class="table table-sm table-bordered w-100" style="font-size:13px;background:#fff;">
-                        <thead class="thead-light">
+                      <table class="table table-bordered w-100 detalle-factura-compra" id="detalleFacturaCompra">
+                        <thead>
                           <tr>
                             <th>#</th>
                             <th>Concepto</th>
                             <th>Descripción</th>
-                            <th>Imputaciones</th>
-                            <th class="text-right">% Desc</th>
+                            <th>Imputación</th>
+                            <th class="text-right">Precio</th>
+                            <th class="text-right">Descuento</th>
                             <th class="text-right">Subtotal</th>
                           </tr>
                         </thead>
-                        <tbody>
-                          <?php foreach ($detallesConImputaciones as $i => $det): ?>
-                            <?php
-                              $subtotalDet = (float)$det['subtotal'];
-                              $sumaSubtotal += $subtotalDet;
-                              $porcDesc = (float)($det['porcentaje_descuento'] ?? 0);
-                              $impsHtml = '';
-                              if (!empty($det['imputaciones'])) {
-                                $impsHtml = '<table class="table table-sm table-borderless mb-0" style="font-size:12px;background:#fff;">';
-                                $impsHtml .= '<thead><tr>';
-                                $impsHtml .= '<th style="padding:0 2px;">Concepto</th>';
-                                $impsHtml .= '<th style="text-align:right;padding:0 2px;">Cant.</th>';
-                                $impsHtml .= '<th style="text-align:right;padding:0 2px;">Precio</th>';
-                                $impsHtml .= '<th style="text-align:right;padding:0 2px;">Subtotal</th>';
-                                $impsHtml .= '</tr></thead><tbody>';
-                                foreach ($det['imputaciones'] as $imp) {
-                                  $impsHtml .= '<tr>';
-                                  $impsHtml .= '<td style="padding:2px 4px;">OC #' . htmlspecialchars($imp['nro_oc']) . ' - ' . htmlspecialchars($imp['concepto']) . '</td>';
-                                  $impsHtml .= '<td style="padding:2px 4px;text-align:right;">' . fmt($imp['cantidad']) . '</td>';
-                                  $impsHtml .= '<td style="padding:2px 4px;text-align:right;">' . htmlspecialchars($data['moneda_text']) . ' ' . fmt($imp['precio']) . '</td>';
-                                  $impsHtml .= '<td style="padding:2px 4px;text-align:right;">' . htmlspecialchars($data['moneda_text']) . ' ' . fmt((float)$imp['cantidad'] * (float)$imp['precio']) . '</td>';
-                                  $impsHtml .= '</tr>';
-                                }
-                                $impsHtml .= '</tbody></table>';
-                              }
-                            ?>
-                            <tr>
-                              <td><?= $i + 1 ?></td>
-                              <td><?= htmlspecialchars($det['concepto_text']) ?></td>
-                              <td><?= htmlspecialchars($det['descripcion'] ?? '') ?></td>
-                              <td><?= $impsHtml ?></td>
-                              <td class="text-right"><?= fmt($porcDesc) ?>%</td>
-                              <td class="text-right"><?= htmlspecialchars($data['moneda_text']) ?> <?= fmt($subtotalDet) ?></td>
-                            </tr>
-                          <?php endforeach; ?>
-                        </tbody>
+                        <tbody></tbody>
                       </table>
-                    </div>
-                  <?php else: ?>
-                    <p class="text-muted">Sin ítems de detalle.</p>
-                  <?php endif; ?>
+                    </div><?php
+                  } else { ?>
+                    <p class="text-muted">Sin ítems de detalle.</p><?php
+                  } ?>
 
                   <hr class="mt-4 mb-4">
 
@@ -266,7 +219,7 @@ function fmt($val) {
                   <h6 class="mb-3 font-weight-bold">Resumen Financiero</h6>
                   <div class="form-group row mt-1">
                     <label class="col-sm-3 font-weight-bold">Subtotal</label>
-                    <div class="col-sm-3"><?= htmlspecialchars($data['moneda_text']) ?> <?= fmt($data['subtotal_no_gravado']) ?></div>
+                    <div class="col-sm-3"><?=escaparHtml($data['moneda_text'])?> <?=fmt($sumaSubtotal)?></div>
                     <label class="col-sm-3 font-weight-bold">Retenciones</label>
                     <div class="col-sm-3"><?= htmlspecialchars($data['moneda_text']) ?> <?= fmt($data['otros']) ?></div>
                   </div>
@@ -304,5 +257,17 @@ function fmt($val) {
   <script src="assets/js/sidebar-menu.js"></script>
   <script src="assets/js/config.js"></script>
   <script src="assets/js/script.js"></script>
+<?php include 'plantillaDetalleFacturaCompra.php'; ?>
+  <script src="assets/js/detalle-factura-compra.js"></script>
+  <script>
+    var detallesCompra = <?=json_encode($detallesConImputaciones, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+    var monedaCompra = <?=json_encode($data['moneda_text'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+    var cuerpoDetalleCompra = document.querySelector('#detalleFacturaCompra > tbody');
+    if (cuerpoDetalleCompra) {
+      detallesCompra.forEach(function(detalle, indice) {
+        cuerpoDetalleCompra.appendChild(DetalleFacturaCompra.crearFila(detalle, indice, { moneda: monedaCompra }));
+      });
+    }
+  </script>
 </body>
 </html>

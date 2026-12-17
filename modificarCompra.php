@@ -324,7 +324,7 @@ if (!empty($_POST)) {
 $pdo = Database::connect();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-$proveedores = $pdo->query("SELECT id, nombre FROM cuentas WHERE (id_tipo_cuenta in (5) or id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta in (5))) AND activo = 1 AND anulado = 0 ORDER BY nombre")->fetchAll(PDO::FETCH_ASSOC);
+$proveedores = $pdo->query("SELECT id, nombre FROM cuentas WHERE (id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta in (5))) AND activo = 1 AND anulado = 0 ORDER BY nombre")->fetchAll(PDO::FETCH_ASSOC);
 $monedas     = $pdo->query("SELECT id, moneda FROM monedas")->fetchAll(PDO::FETCH_ASSOC);
 $formasPago  = $pdo->query("SELECT id, forma_pago FROM formas_pago")->fetchAll(PDO::FETCH_ASSOC);
 $tiposIva    = $pdo->query("SELECT id, tasa FROM tipos_iva ORDER BY tasa")->fetchAll(PDO::FETCH_ASSOC);

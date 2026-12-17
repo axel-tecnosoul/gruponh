@@ -23,7 +23,6 @@ include 'database.php';
 							  <th>Tipo</th>
 							  <th>Fecha Pedido</th>
 							  <th>Fecha Entrega</th>
-							  <!--<th>Facturado</th>-->
 							  <th>Solicitante</th>
 							  <th>Info Entrada</th>
 							  <th>Gerente</th>
@@ -34,7 +33,7 @@ include 'database.php';
 		             <tbody>
 		              <?php     
 						$pdo = Database::connect();
-						$sql = " SELECT p.`id`, ln.`linea_negocio`, s.`nombre`, p.`descripcion`, tp.`tipo`, date_format(p.`fecha_pedido`,'%d/%m/%y'), date_format(p.`fecha_entrega`,'%d/%m/%y'), p.`facturado`, p.`solicitante`, p.`informacion_entrada`, p.`id_gerente`, p.`observaciones`, ep.`estado` FROM `proyectos` p inner join lineas_negocio ln on ln.id = p.`id_linea_negocio` inner join tipos_proyecto tp on tp.id = p.`id_tipo_proyecto` inner join estados_proyecto ep on ep.id = p.`id_estado_proyecto` inner join sitios s on s.id = p.id_sitio inner join cuentas c on c.id = p.id_cliente inner join cuentas c2 on c2.id = p.id_gerente WHERE p.`anulado` = 0 ";
+						$sql = " SELECT p.`id`, ln.`linea_negocio`, s.`nombre`, p.`descripcion`, tp.`tipo`, date_format(p.`fecha_pedido`,'%d/%m/%y'), date_format(p.`fecha_entrega`,'%d/%m/%y'), p.`solicitante`, p.`informacion_entrada`, p.`id_gerente`, p.`observaciones`, ep.`estado` FROM `proyectos` p inner join lineas_negocio ln on ln.id = p.`id_linea_negocio` inner join tipos_proyecto tp on tp.id = p.`id_tipo_proyecto` inner join estados_proyecto ep on ep.id = p.`id_estado_proyecto` inner join sitios s on s.id = p.id_sitio inner join cuentas c on c.id = p.id_cliente inner join cuentas c2 on c2.id = p.id_gerente WHERE p.`anulado` = 0 ";
                         if (!empty($_GET['nro'])) {
 							$sql .= " and p.nro = ".$_GET['nro'];
 						}
@@ -63,18 +62,11 @@ include 'database.php';
                                 echo '<td>'. $row[4] . '</td>';
                                 echo '<td>'. $row[5] . '</td>';
 								echo '<td>'. $row[6] . '</td>';
-								/*
-								if ($row[7] == 1) {
-                                    echo '<td>Si</td>';
-                                } else {
-                                    echo '<td>No</td>';
-                                }
-								*/
+								echo '<td>'. $row[7] . '</td>';
 								echo '<td>'. $row[8] . '</td>';
 								echo '<td>'. $row[9] . '</td>';
 								echo '<td>'. $row[10] . '</td>';
 								echo '<td>'. $row[11] . '</td>';
-								echo '<td>'. $row[12] . '</td>';
 							echo '</tr>';
 					   }
 					   Database::disconnect();

@@ -17,7 +17,7 @@ if (null==$id) {
 $pdo = Database::connect();
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-$sql = "SELECT p.id, p.id_sitio, s.latitud, s.longitud, p.descripcion, p.id_tipo_proyecto, p.observaciones, p.solicitante, p.fecha_pedido, p.fecha_entrega, p.id_estado_proyecto, p.id_usuario, p.informacion_entrada, p.facturado, p.id_gerente, p.id_linea_negocio, p.anulado, p.id_cliente, p.nombre, p.tags FROM proyectos p inner join sitios s on s.id = p.id_sitio WHERE p.id = ? ";
+$sql = "SELECT p.id, p.id_sitio, s.latitud, s.longitud, p.descripcion, p.id_tipo_proyecto, p.observaciones, p.solicitante, p.fecha_pedido, p.fecha_entrega, p.id_estado_proyecto, p.id_usuario, p.informacion_entrada, p.id_gerente, p.id_linea_negocio, p.anulado, p.id_cliente, p.nombre, p.tags FROM proyectos p inner join sitios s on s.id = p.id_sitio WHERE p.id = ? ";
 $q = $pdo->prepare($sql);
 $q->execute([$id]);
 $data = $q->fetch(PDO::FETCH_ASSOC);
@@ -108,7 +108,7 @@ if (!$data) {
                                 <option value="">Seleccione...</option><?php
                                 $pdo = Database::connect();
                                 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                                $sqlZon = "SELECT id, nombre FROM cuentas WHERE (id_tipo_cuenta = 1 or id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta = 1)) and activo = 1 and anulado = 0";
+                                $sqlZon = "SELECT id, nombre FROM cuentas WHERE (id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta = 1)) and activo = 1 and anulado = 0";
                                 $q = $pdo->prepare($sqlZon);
                                 $q->execute();
                                 while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
@@ -201,7 +201,7 @@ if (!$data) {
                                 <option value="">Seleccione...</option><?php
                                 $pdo = Database::connect();
                                 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                                $sqlZon = "SELECT id, nombre FROM cuentas WHERE (id_tipo_cuenta = 4 or id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta = 4)) and activo = 1 and anulado = 0";
+                                $sqlZon = "SELECT id, nombre FROM cuentas WHERE (id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta = 4)) and activo = 1 and anulado = 0";
                                 $q = $pdo->prepare($sqlZon);
                                 $q->execute();
                                 while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {

@@ -26,9 +26,9 @@ CREATE TABLE comprobantes_arca (
     punto_venta INT UNSIGNED NOT NULL,
     tipo_comprobante SMALLINT UNSIGNED NOT NULL,
     numero_comprobante BIGINT UNSIGNED NULL,
-    estado ENUM('pendiente', 'enviando', 'autorizado', 'rechazado', 'incierto') NOT NULL DEFAULT 'pendiente',
+    estado ENUM('pendiente', 'enviando', 'autorizado', 'rechazado', 'incierto', 'descartado') NOT NULL DEFAULT 'pendiente',
     numero_comprobante_activo BIGINT UNSIGNED
-        GENERATED ALWAYS AS (CASE WHEN estado = 'rechazado' THEN NULL ELSE numero_comprobante END) STORED,
+        GENERATED ALWAYS AS (CASE WHEN estado = 'autorizado' THEN numero_comprobante ELSE NULL END) STORED,
     fecha_comprobante DATE NOT NULL,
     concepto SMALLINT UNSIGNED NOT NULL,
     receptor_tipo_documento SMALLINT UNSIGNED NOT NULL,

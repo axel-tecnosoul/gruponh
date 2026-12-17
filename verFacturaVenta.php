@@ -87,6 +87,10 @@ $qRet->execute([$id]);
 $retenciones = $qRet->fetchAll(PDO::FETCH_ASSOC);
 
 $comprobanteARCA = null;
+$facturaConflicto = null;
+$conflictoLocal = false;
+$comparacionDatos = null;
+$errorComparacion = '';
 if (FacturacionARCA::habilitada()) {
   $qArca = $pdo->prepare(
     "SELECT * FROM comprobantes_arca
@@ -94,9 +98,82 @@ if (FacturacionARCA::habilitada()) {
   );
   $qArca->execute([$id]);
   $comprobanteARCA = $qArca->fetch(PDO::FETCH_ASSOC) ?: null;
+  if ($comprobanteARCA && in_array($comprobanteARCA['estado'], ['pendiente', 'rechazado'], true)
+      && empty($comprobanteARCA['numero_comprobante'])
+      && strpos((string)$comprobanteARCA['ultimo_error'], 'Conflicto de numeración local para el comprobante propuesto ') === 0) {
+    $solicitudConflicto = json_decode((string)$comprobanteARCA['solicitud_arca'], true);
+    $numeroConflicto = 0;
+    if (is_array($solicitudConflicto)) {
+      $numeroConflicto = (int)($solicitudConflicto['CbteDesde'] ?? $solicitudConflicto['Cbte_nro'] ?? 0);
+    }
+    if ($numeroConflicto > 0) {
+      $qConflicto = $pdo->prepare("SELECT id_factura_venta, estado FROM comprobantes_arca
+        WHERE homologacion = ? AND emisor_cuit = ? AND punto_venta = ? AND tipo_comprobante = ?
+          AND numero_comprobante = ? AND estado <> 'rechazado' AND id <> ? LIMIT 1");
+      $qConflicto->execute([
+        (int)$comprobanteARCA['homologacion'],
+        $comprobanteARCA['emisor_cuit'],
+        (int)$comprobanteARCA['punto_venta'],
+        (int)$comprobanteARCA['tipo_comprobante'],
+        $numeroConflicto,
+        (int)$comprobanteARCA['id']
+      ]);
+      $facturaConflicto = $qConflicto->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+  }
+  $conflictoLocal = $comprobanteARCA && $comprobanteARCA['estado'] === 'rechazado'
+    && strpos((string)$comprobanteARCA['ultimo_error'], 'Conflicto de numeración local para el comprobante propuesto ') === 0;
+  if ($comprobanteARCA && ($comprobanteARCA['estado'] === 'pendiente' || $conflictoLocal)
+      && $comprobanteARCA['numero_comprobante'] === null && (int)$data['id_estado'] === 3) {
+    try {
+      $comparacionDatos = FacturacionARCA::comparacionPendiente($pdo, $id);
+    } catch (Throwable $error) {
+      $errorComparacion = $error->getMessage();
+    }
+  }
 }
 
+$numeroCabecera = 'Sin número asignado';
+if ($comprobanteARCA && (int)$comprobanteARCA['numero_comprobante'] > 0) {
+  $numeroCabecera = sprintf('%05d-%08d', $comprobanteARCA['punto_venta'], $comprobanteARCA['numero_comprobante']);
+} elseif (!$comprobanteARCA && preg_match('/^(\d{1,5})-(\d{1,8})$/D', (string)$data['numero'], $partes) && (int)$partes[2] > 0) {
+  $numeroCabecera = sprintf('%05d-%08d', $partes[1], $partes[2]);
+}
+$relacionados = [];
+if ($comprobanteARCA) {
+  $consulta = $pdo->prepare("SELECT ca.id_factura_venta, tc.descripcion, ca.punto_venta, ca.numero_comprobante,
+      ca.fecha_comprobante, m.moneda, ca.importe_total
+    FROM (
+      SELECT id_comprobante_asociado AS relacionado FROM comprobantes_arca_asociados WHERE id_comprobante_arca = ?
+      UNION
+      SELECT id_comprobante_arca FROM comprobantes_arca_asociados WHERE id_comprobante_asociado = ?
+    ) vinculos
+    JOIN comprobantes_arca ca ON ca.id = vinculos.relacionado
+    JOIN facturas_venta fv ON fv.id = ca.id_factura_venta
+    JOIN monedas m ON m.id = fv.id_moneda
+    JOIN arca_tipos_comprobante tc ON tc.codigo = ca.tipo_comprobante
+    ORDER BY ca.fecha_comprobante, ca.id");
+  $consulta->execute([$comprobanteARCA['id'], $comprobanteARCA['id']]);
+  $relacionados = $consulta->fetchAll(PDO::FETCH_ASSOC);
+}
 Database::disconnect();
+
+$puedeRecuperar = $comprobanteARCA && FacturacionARCA::permiteRecuperar($comprobanteARCA) && (tienePermiso(337) || tienePermiso(339));
+$recuperacion = $_SESSION['recuperacion_arca'][$id] ?? [];
+$revision = null;
+if ($puedeRecuperar) {
+  $revision = $recuperacion['revision'] ?? null;
+}
+$requiereComparacion = $comparacionDatos && ($comparacionDatos['cambios'] || $comparacionDatos['error_actual'] !== '');
+$estadoFiscalTexto = '';
+if ($comprobanteARCA) {
+  $estadoFiscalTexto = ucfirst($comprobanteARCA['estado']);
+  if (in_array($comprobanteARCA['estado'], ['incierto', 'enviando'], true)) {
+    $estadoFiscalTexto = 'Pendiente de confirmación';
+  } elseif ($facturaConflicto || ($comprobanteARCA['estado'] === 'pendiente' && !empty($comprobanteARCA['ultimo_error']))) {
+    $estadoFiscalTexto = 'Error';
+  }
+}
 
 function fmtV($val) {
   return number_format((float)$val, 2, ',', '.');
@@ -110,7 +187,15 @@ if (empty($_SESSION['csrf_factura_arca'])) {
 <!DOCTYPE html>
 <html lang="es">
 <head>
-  <?php include('head_forms.php'); ?>
+  <?php include('head_forms.php');
+  if ($puedeRecuperar || $relacionados) { ?>
+    <link rel="stylesheet" href="assets/css/datatables.css"><?php
+  } ?>
+  <style>
+    .accion-recuperacion:not([hidden]) {
+      display: inline-block;
+    }
+  </style>
 </head>
 <body>
   <div class="page-wrapper">
@@ -124,19 +209,31 @@ if (empty($_SESSION['csrf_factura_arca'])) {
           <div class="row">
             <div class="col-sm-12">
               <div class="card">
+                <div class="card-header">
+                  <h5>
+                    <?=escaparHtml($data['tipo_comprobante'])?> · <?=escaparHtml($numeroCabecera)?><?php
+                    if ($comprobanteARCA && $comprobanteARCA['estado'] === 'autorizado') { ?>
+                      <a href="imprimirFacturaVentaARCA.php?id=<?=(int)$id?>" target="_blank" rel="noopener" title="Imprimir comprobante">
+                        <img src="img/print.png" width="20" height="20" alt="Imprimir comprobante">
+                      </a><?php
+                    } ?>
+                  </h5>
+                </div>
                 <div class="card-body">
-
                   <?php if ($mensajeARCA): ?>
                     <div class="alert alert-<?= htmlspecialchars($mensajeARCA['tipo'] ?? 'info') ?>">
                       <?= htmlspecialchars($mensajeARCA['texto'] ?? '') ?>
                     </div>
                   <?php endif; ?>
+                  <?php if ($errorComparacion !== '') { ?>
+                    <div class="alert alert-warning"><?=escaparHtml($errorComparacion)?></div><?php
+                  } ?>
 
                   <h6 class="mb-3 font-weight-bold">Estado ARCA</h6>
                   <?php if ($comprobanteARCA): ?>
                     <div class="form-group row mt-1">
                       <label class="col-sm-2 font-weight-bold">Estado fiscal</label>
-                      <div class="col-sm-4"><?= htmlspecialchars(ucfirst($comprobanteARCA['estado'])) ?>
+                      <div class="col-sm-4"><?=escaparHtml($estadoFiscalTexto)?>
                         (<?= !empty($comprobanteARCA['homologacion']) ? 'Homologación' : 'Producción' ?>)
                       </div>
                       <label class="col-sm-2 font-weight-bold">CAE</label>
@@ -293,6 +390,44 @@ if (empty($_SESSION['csrf_factura_arca'])) {
                     <p class="text-muted">Sin ítems de detalle.</p>
                   <?php endif; ?>
 
+                  <?php if ($relacionados) { ?>
+                    <h6 class="mb-3 font-weight-bold">Comprobantes relacionados</h6>
+                    <div class="table-responsive">
+                      <table id="tablaRelacionados" class="table table-sm table-bordered w-100" style="font-size:13px;background:#fff;">
+                        <thead class="thead-light">
+                          <tr>
+                            <th>Fecha</th>
+                            <th>Tipo de comprobante</th>
+                            <th>Número</th>
+                            <th class="text-right">Total</th>
+                            <th class="text-center">Ver</th>
+                          </tr>
+                        </thead>
+                        <tbody><?php
+                          foreach ($relacionados as $relacionado) { ?>
+                            <tr>
+                              <td><?=date('d/m/Y', strtotime($relacionado['fecha_comprobante']))?></td>
+                              <td><?=escaparHtml($relacionado['descripcion'])?></td>
+                              <td><?php
+                                if ((int)$relacionado['numero_comprobante'] > 0) { ?>
+                                  <?=sprintf('%05d-%08d', $relacionado['punto_venta'], $relacionado['numero_comprobante'])?><?php
+                                } else { ?>
+                                  Sin número asignado<?php
+                                } ?>
+                              </td>
+                              <td class="text-right"><?=escaparHtml($relacionado['moneda'])?> <?=fmtV($relacionado['importe_total'])?></td>
+                              <td class="text-center">
+                                <a href="verFacturaVenta.php?id=<?=(int)$relacionado['id_factura_venta']?>" title="Ver comprobante">
+                                  <img src="img/eye.png" width="24" height="15" alt="Ver comprobante">
+                                </a>
+                              </td>
+                            </tr><?php
+                          } ?>
+                        </tbody>
+                      </table>
+                    </div><?php
+                  } ?>
+
                   <hr class="mt-4 mb-4">
 
                   <!-- PERCEPCIONES -->
@@ -350,52 +485,37 @@ if (empty($_SESSION['csrf_factura_arca'])) {
                 </div>
                 <div class="card-footer">
                   <div class="col-sm-12 text-center">
-                    <?php if ($comprobanteARCA && $comprobanteARCA['estado'] === 'autorizado'): ?>
-                      <a href="imprimirFacturaVentaARCA.php?id=<?= $id ?>" target="_blank" class="btn btn-success">Descargar factura PDF</a>
-                    <?php elseif ($comprobanteARCA && in_array($comprobanteARCA['estado'], ['incierto', 'enviando'], true)): ?>
-                      <form method="post" action="conciliarFacturaVentaARCA.php" class="d-inline">
-                        <input type="hidden" name="id_factura" value="<?= $id ?>">
-                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_factura_arca']) ?>">
-                        <button type="submit" class="btn btn-warning">Consultar y conciliar con ARCA</button>
+                    <?php if ($puedeRecuperar) { ?>
+                      <form method="post" action="conciliarFacturaVentaARCA.php" class="accion-recuperacion" id="consultaSegura" <?php if (($recuperacion['accion'] ?? '') === 'reintentar') { ?>hidden<?php } ?>>
+                        <input type="hidden" name="id_factura" value="<?=$id?>">
+                        <input type="hidden" name="csrf_token" value="<?=escaparHtml($_SESSION['csrf_factura_arca'])?>">
+                        <button type="submit" class="btn btn-warning" title="Consultar el número y emitir con el siguiente si pertenece a otra operación">Consultar y recuperar</button>
                       </form>
-                      <?php if (!empty($comprobanteARCA['homologacion']) && FacturacionARCA::habilitada()): ?>
-                        <form method="post" action="reintentarFacturaVentaARCA.php" class="d-inline"
-                          onsubmit="return confirm('Se consultará el último número autorizado y solo se reintentará con el mismo número reservado si sigue siendo el próximo. Si la numeración avanzó, no se enviará. ¿Continuar?');">
-                          <input type="hidden" name="id_factura" value="<?= $id ?>">
-                          <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_factura_arca']) ?>">
-                          <button type="submit" class="btn btn-danger">Reintentar envío de homologación</button>
+                        <form method="post" action="reintentarFacturaVentaARCA.php" class="accion-recuperacion" id="reintentoSeguro" <?php if (($recuperacion['accion'] ?? '') !== 'reintentar') { ?>hidden<?php } ?>>
+                          <input type="hidden" name="id_factura" value="<?=$id?>">
+                          <input type="hidden" name="csrf_token" value="<?=escaparHtml($_SESSION['csrf_factura_arca'])?>">
+                          <button type="submit" class="btn btn-primary">Reintentar con el mismo número</button>
                         </form>
-                      <?php endif; ?>
-                    <?php elseif ($comprobanteARCA && $comprobanteARCA['estado'] === 'rechazado'
-                        && empty($comprobanteARCA['numero_comprobante'])
-                        && strpos((string)$comprobanteARCA['ultimo_error'], 'Conflicto de numeración local para el comprobante propuesto ') === 0): ?>
-                      <form method="post" action="emitirFacturaVentaARCA.php" class="d-inline"
-                        onsubmit="return confirm('Este intento nunca se envió a ARCA. Se volverá a consultar la numeración actual y se intentará reservar el próximo número disponible. ¿Continuar?');">
-                        <input type="hidden" name="id_factura" value="<?= $id ?>">
-                        <input type="hidden" name="clave_operacion" value="<?= htmlspecialchars($comprobanteARCA['clave_operacion']) ?>">
-                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_factura_arca']) ?>">
-                        <button type="submit" class="btn btn-primary">Reintentar reserva local</button>
-                      </form>
-                    <?php elseif ($comprobanteARCA && $comprobanteARCA['estado'] === 'rechazado'
-                        && !empty($comprobanteARCA['homologacion'])
-                        && strpos((string)$comprobanteARCA['ultimo_error'], '(10242)') !== false
-                        && FacturacionARCA::habilitada()): ?>
-                      <form method="post" action="reintentarFacturaVentaARCA.php" class="d-inline"
-                        onsubmit="return confirm('Se corregirá CondicionIVAReceptorId usando el snapshot guardado. Se consultará la numeración y solo se usará CreateVoucher si el número reservado sigue siendo el próximo. ¿Continuar?');">
-                        <input type="hidden" name="id_factura" value="<?= $id ?>">
-                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_factura_arca']) ?>">
-                        <button type="submit" class="btn btn-danger">Reintentar con condición IVA corregida</button>
-                      </form>
-                    <?php elseif ($comprobanteARCA && $comprobanteARCA['estado'] === 'pendiente' && (int)$data['id_estado'] === 3): ?>
-                      <form method="post" action="emitirFacturaVentaARCA.php" class="d-inline">
-                        <input type="hidden" name="id_factura" value="<?= $id ?>">
-                        <input type="hidden" name="clave_operacion" value="<?= htmlspecialchars($comprobanteARCA['clave_operacion']) ?>">
-                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_factura_arca']) ?>">
-                        <button type="submit" class="btn btn-primary">Continuar emisión ARCA</button>
-                      </form>
-                    <?php elseif ((int)$data['id_estado'] === 3): ?>
+                        <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#modalResolverCAE" id="compararRecuperacion" <?php if (!$revision) { ?>hidden<?php } ?>>Comparar facturas</button><?php
+                    } elseif ($comprobanteARCA && ($comprobanteARCA['estado'] === 'pendiente' || $conflictoLocal) && (int)$data['id_estado'] === 3) { ?>
+                      <?php if ($facturaConflicto) { ?>
+                        <a href="verFacturaVenta.php?id=<?=(int)$facturaConflicto['id_factura_venta']?>" class="btn btn-warning">Ver factura con número reservado</a><?php
+                      } ?>
+                      <?php if ($requiereComparacion) { ?>
+                        <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#modalCompararDatos">Revisar datos y continuar</button><?php
+                      } elseif ($comparacionDatos) { ?>
+                        <form method="post" action="emitirFacturaVentaARCA.php" class="d-inline">
+                          <input type="hidden" name="id_factura" value="<?=$id?>">
+                          <input type="hidden" name="clave_operacion" value="<?=escaparHtml($comprobanteARCA['clave_operacion'])?>">
+                          <input type="hidden" name="csrf_token" value="<?=escaparHtml($_SESSION['csrf_factura_arca'])?>">
+                          <input type="hidden" name="eleccion_datos" value="guardados">
+                          <input type="hidden" name="huella_datos" value="<?=escaparHtml($comparacionDatos['huella'])?>">
+                          <button type="submit" class="btn btn-primary">Continuar emisión ARCA</button>
+                        </form><?php
+                      }
+                    } elseif ((int)$data['id_estado'] === 3 && (!$comprobanteARCA || $comprobanteARCA['estado'] !== 'autorizado')) { ?>
                       <p class="text-muted mb-0">El PDF estará disponible cuando ARCA autorice el comprobante.</p>
-                    <?php endif; ?>
+                    <?php } ?>
                     <?php if ($data['id_estado'] != 3 && $data['pagada'] != 1 && $data['exportada'] != 1): ?>
                       <a href="nuevaFacturaVenta.php?id=<?= $id ?>" class="btn btn-primary">Modificar</a>
                     <?php endif; ?>
@@ -412,9 +532,98 @@ if (empty($_SESSION['csrf_factura_arca'])) {
     </div>
   </div>
 
+  <?php if ($requiereComparacion) { ?>
+    <div class="modal fade" id="modalCompararDatos" tabindex="-1" role="dialog" aria-labelledby="tituloCompararDatos" aria-hidden="true">
+      <div class="modal-dialog modal-lg" role="document">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title" id="tituloCompararDatos">Cambios en los datos de la factura</h5>
+            <button type="button" class="close" data-dismiss="modal" aria-label="Cerrar"><span aria-hidden="true">×</span></button>
+          </div>
+          <form method="post" action="emitirFacturaVentaARCA.php">
+            <div class="modal-body">
+              <?php if ($comparacionDatos['error_actual'] !== '') { ?>
+                <div class="alert alert-warning">No se pudieron validar los datos actuales: <?=escaparHtml($comparacionDatos['error_actual'])?></div><?php
+              }
+              if ($comparacionDatos['cambios']) { ?>
+              <div class="table-responsive">
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th>Dato</th>
+                      <th>Valor anterior</th>
+                      <th>Valor actual</th>
+                    </tr>
+                  </thead>
+                  <tbody><?php
+                    foreach ($comparacionDatos['cambios'] as $cambio) { ?>
+                      <tr>
+                        <td><?=escaparHtml($cambio['campo'])?></td>
+                        <td><?=escaparHtml($cambio['anterior'])?></td>
+                        <td><?=escaparHtml($cambio['actual'])?></td>
+                      </tr><?php
+                    } ?>
+                  </tbody>
+                </table>
+              </div><?php
+              } ?>
+              <input type="hidden" name="id_factura" value="<?=$id?>">
+              <input type="hidden" name="clave_operacion" value="<?=escaparHtml($comprobanteARCA['clave_operacion'])?>">
+              <input type="hidden" name="csrf_token" value="<?=escaparHtml($_SESSION['csrf_factura_arca'])?>">
+              <input type="hidden" name="huella_datos" value="<?=escaparHtml($comparacionDatos['huella'])?>">
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-light" data-dismiss="modal">Cancelar</button>
+              <button type="submit" name="eleccion_datos" value="guardados" class="btn btn-secondary">Continuar con anteriores</button>
+              <?php if ($comparacionDatos['error_actual'] === '') { ?>
+                <button type="submit" name="eleccion_datos" value="actuales" class="btn btn-primary">Continuar con actuales</button><?php
+              } ?>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div><?php
+  } ?>
+  <?php if ($puedeRecuperar) { ?>
+    <div id="confirmarRecuperacion" data-backdrop="static" data-keyboard="false" class="modal fade" tabindex="-1" role="dialog" aria-labelledby="tituloConfirmarRecuperacion">
+      <div class="modal-dialog"><div class="modal-content">
+        <div class="modal-header"><h5 id="tituloConfirmarRecuperacion">Confirmar operación</h5></div>
+        <div class="modal-body"></div>
+        <div class="modal-footer">
+          <button class="btn btn-light" data-dismiss="modal">Cancelar</button>
+          <button class="btn btn-primary" id="aceptarRecuperacion">Continuar</button>
+        </div>
+      </div></div>
+    </div><?php
+  }
+  if ($revision) {
+    include __DIR__ . '/compararIntentosFacturaVenta.php';
+  } ?>
   <script src="assets/js/jquery-3.2.1.min.js"></script>
   <script src="assets/js/bootstrap/popper.min.js"></script>
-  <script src="assets/js/bootstrap/bootstrap.js"></script>
+  <script src="assets/js/bootstrap/bootstrap.js"></script><?php
+  if ($puedeRecuperar) { ?>
+    <script src="assets/js/recuperacion-factura.js"></script>
+  <?php }
+  if ($puedeRecuperar || $relacionados) { ?>
+    <script src="assets/js/datatable/datatables/jquery.dataTables.min.js"></script>
+    <script>
+      $('#tablaRelacionados').DataTable({paging: false, searching: false, ordering: false, info: false});
+    </script>
+    <script>
+      $(document).on('shown.bs.modal', '#modalResolverCAE', function () {
+        if ($.fn.dataTable.isDataTable('#tablaCompararIntentos')) {
+          return;
+        }
+        $('#tablaCompararIntentos').DataTable({
+          paging: false,
+          searching: false,
+          ordering: false,
+          info: false
+        });
+      });
+    </script><?php
+  } ?>
   <script src="assets/js/icons/feather-icon/feather.min.js"></script>
   <script src="assets/js/icons/feather-icon/feather-icon.js"></script>
   <script src="assets/js/sidebar-menu.js"></script>

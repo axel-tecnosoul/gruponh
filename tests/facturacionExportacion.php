@@ -34,7 +34,12 @@ class ConsultaFacturaSimulada extends PDOStatement
 
     public function fetchColumn(int $column = 0): mixed
     {
-        return array_values($this->filas[0])[$column] ?? false;
+        return array_values($this->filas[0] ?? [])[$column] ?? false;
+    }
+
+    public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+    {
+        return $this->filas[0] ?? false;
     }
 
     public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
@@ -48,6 +53,9 @@ class ConsultaFacturaSimulada extends PDOStatement
 
 class ConexionFacturaSimulada extends PDO
 {
+    public float $tasaGuardada = 21;
+    public ?float $tasaConcepto = 21;
+
     public function __construct()
     {
     }
@@ -57,11 +65,17 @@ class ConexionFacturaSimulada extends PDO
         if (str_contains($query, 'COUNT(*)')) {
             return new ConsultaFacturaSimulada([['cantidad' => 1]]);
         }
+        if (str_contains($query, 'FROM arca_puntos_venta p')) {
+            return new ConsultaFacturaSimulada([['emision_tipo' => '']]);
+        }
+        if (str_contains($query, 'FROM facturas_venta_retenciones')) {
+            return new ConsultaFacturaSimulada([]);
+        }
         if (str_contains($query, 'FROM facturas_venta_detalle d')) {
             return new ConsultaFacturaSimulada([[
                 'id' => 1, 'descripcion' => 'Servicio de ingeniería', 'ncm' => '',
                 'cantidad' => 2, 'precio' => 50, 'subtotal' => 100, 'porcentaje_descuento' => 0,
-                'concepto_codigo' => 'SERV', 'concepto_text' => 'Servicios', 'tasa_iva' => 21,
+                'concepto_codigo' => 'SERV', 'concepto_text' => 'Servicios', 'tasa_iva' => $this->tasaGuardada, 'tasa_concepto' => $this->tasaConcepto,
             ]]);
         }
         if (str_contains($query, 'facturas_venta_condiciones_pago')) {
@@ -226,6 +240,7 @@ $cliente->servicio->respuestasPorMetodo = [
     'FEXGetPARAM_DST_pais' => ['FEXResultGet' => ['ClsFEXResponse_DST_pais' => [null, ['DST_Codigo' => '212', 'DST_Ds' => 'País de prueba'], null]]],
     'FEXGetPARAM_UMed' => ['FEXResultGet' => ['ClsFEXResponse_UMed' => ['Umed_Id' => 0, 'Umed_Ds' => 'Sin unidad']]],
     'FEXGetPARAM_Incoterms' => ['FEXResultGet' => ['ClsFEXResponse_Inc' => [null, ['Inc_Id' => 'FOB', 'Inc_Ds' => 'FOB'], null, ['Inc_Id' => 'FCA', 'Inc_Ds' => 'FCA'], null]]],
+    'FEXGetPARAM_DST_CUIT' => ['FEXResultGet' => ['ClsFEXResponse_DST_cuit' => [['DST_CUIT' => '50000000016', 'DST_Ds' => 'País de prueba']]]],
 ];
 set_error_handler(static function (int $tipo, string $mensaje, string $archivo, int $linea): bool {
     throw new ErrorException($mensaje, 0, $tipo, $archivo, $linea);
@@ -294,5 +309,14 @@ putenv('APP_ENV=production');
 $facturaLocal = array_replace($factura, ['id_tipo_comprobante' => 1, 'letra' => 'A', 'tipo_comprobante' => 'FACTURA A', 'receptor_condicion_iva_id' => 1, 'receptor_cuit' => '20351290340']);
 $modeloLocal = $preparar->invoke(null, $pdo, $facturaLocal, ['concepto_arca' => 1]);
 comprobarExportacion($modeloLocal['iva_centavos'] === 2100 && $modeloLocal['total_centavos'] === 12100, 'Se alteró el cálculo de la factura A.');
+$pdo->tasaGuardada = 10.5;
+$modeloLocal = $preparar->invoke(null, $pdo, $facturaLocal, ['concepto_arca' => 1]);
+comprobarExportacion($modeloLocal['iva_centavos'] === 1050 && $modeloLocal['total_centavos'] === 11050, 'La preparación fiscal no respetó la tasa guardada.');
+$pdo->tasaConcepto = null;
+rechazarExportacion(static function () use ($preparar, $pdo, $facturaLocal) {
+    $preparar->invoke(null, $pdo, $facturaLocal, ['concepto_arca' => 1]);
+});
+$pdo->tasaGuardada = 21;
+$pdo->tasaConcepto = 21;
 
 echo "OK: validación, facturas A/E, importes, catálogos con entradas nulas, numeración, autorización y conciliación simuladas. Sin conexiones a bases de datos ni a ARCA.\n";

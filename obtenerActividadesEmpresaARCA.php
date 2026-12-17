@@ -15,7 +15,7 @@ try {
     $pdo = Database::connect();
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $guard = $pdo->query("SELECT id FROM acciones WHERE accion='Menu_Empresas' LIMIT 1")->fetchColumn();
-    if ($guard && !tienePermiso((int)$guard)) {
+    if ($guard && !tienePermiso((int)$guard) && !tienePermiso(337) && !tienePermiso(339)) {
         http_response_code(403);
         throw new RuntimeException('No tiene permiso para consultar actividades de empresas.');
     }

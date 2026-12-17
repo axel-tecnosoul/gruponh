@@ -87,8 +87,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $typeCodes = [];
                 foreach ($selectedTypes as $code) {
                     $code = filter_var($code, FILTER_VALIDATE_INT);
-                    if ($code === false || !isset($validTypes[(int)$code])) {
-                        $errorMessage = 'Se seleccionó un tipo de comprobante que no está en el catálogo ARCA.';
+                    if ($code === false || !isset($validTypes[(int)$code], FacturacionARCA::tiposComprobanteEmitibles()[(int)$code])) {
+                        $errorMessage = 'Se seleccionó un tipo que no tiene un circuito de emisión implementado.';
+                        break 2;
+                    }
+                    try {
+                        FacturacionARCA::validarTipoServicioPunto((int)$code, (string)($point['emision_tipo'] ?? ''));
+                    } catch (RuntimeException $error) {
+                        $errorMessage = $error->getMessage();
                         break 2;
                     }
                     $typeCodes[(int)$code] = true;
@@ -142,6 +148,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $empFechaInicio = trim((string)($_POST['fecha_inicio_actividades'] ?? ''));
             $empCbu = trim((string)($_POST['cbu_emisor'] ?? ''));
             $empAliasCbu = trim((string)($_POST['alias_cbu'] ?? ''));
+            $modalidadFacturaA = $_POST['modalidad_factura_a'] ?? 'comun';
+            if (!is_string($modalidadFacturaA) || !isset(FacturacionARCA::modalidadesFacturaA()[$modalidadFacturaA])) {
+                $errorMessage = 'Seleccione una modalidad de factura A válida.';
+            } elseif ($modalidadFacturaA === 'cbu' && !preg_match('/^[0-9]{22}$/D', $empCbu)) {
+                $errorMessage = 'La modalidad A con CBU informada requiere un CBU de 22 dígitos.';
+            }
             $empCondicionIva = filter_var($_POST['id_condicion_iva'] ?? null, FILTER_VALIDATE_INT);
             if ($errorMessage === '') {
                 if ($cuitEditable && $empCuit === '') {
@@ -172,6 +184,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $pdo->beginTransaction();
                     $update = $pdo->prepare('UPDATE empresas SET es_agente_retencion = ?, cuit = ?, direccion = ?, email = ?, id_condicion_iva = ?, iibb = ?, fecha_inicio_actividades = ?, cbu_emisor = ?, alias_cbu = ? WHERE id = ?');
                     $update->execute([$agent, $empCuit, $empDireccion, $empEmail, $empCondicionIva, $empIibb, $empFechaInicio, $empCbu ?: null, $empAliasCbu ?: null, $companyId]);
+                    $guardarModalidadA = $pdo->prepare('UPDATE empresas SET modalidad_factura_a = ? WHERE id = ?');
+                    $guardarModalidadA->execute([$modalidadFacturaA, $companyId]);
                     $pdo->prepare('DELETE FROM arca_puntos_venta WHERE id_empresa = ?')->execute([$companyId]);
                     $insertPoint = $pdo->prepare(
                         'INSERT INTO arca_puntos_venta (id_empresa, numero, emision_tipo, bloqueado, fecha_baja)
@@ -352,55 +366,111 @@ $escape = static function ($value): string {
                 <div class="row">
                   <div class="col-md-6">
                     <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">Empresa</label>
-                      <div class="col-sm-8"><input type="text" maxlength="99" class="form-control" readonly value="<?= $escape($company['empresa']) ?>"></div>
-                    </div>
-                    <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">CUIT(*)</label>
-                      <div class="col-sm-8"><input name="cuit" type="text" maxlength="99" class="form-control" <?= $cuitEditableView ? 'required="required"' : 'readonly' ?> value="<?= $escape($formEmpresa['cuit']) ?>">
-                      <?php if (!$cuitEditableView) { ?><small class="form-text text-muted">El CUIT solo se puede cargar una vez.</small><?php } ?>
+                      <span class="col-sm-4 col-form-label">Empresa</span>
+                      <div class="col-sm-8">
+                        <p class="form-control-plaintext"><?=escaparHtml($company['empresa'])?></p>
                       </div>
                     </div>
+                  </div>
+                  <div class="col-md-6">
                     <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">Condición frente al IVA(*)</label>
+                      <label class="col-sm-4 col-form-label" for="direccion">Dirección(*)</label>
+                      <div class="col-sm-8">
+                        <input id="direccion" name="direccion" type="text" maxlength="199" class="form-control" required="required" value="<?=escaparHtml($formEmpresa['direccion'])?>">
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="col-md-6">
+                    <div class="form-group row"><?php
+                      if ($cuitEditableView) { ?>
+                        <label class="col-sm-4 col-form-label" for="cuit">CUIT(*)</label>
+                        <div class="col-sm-8">
+                          <input id="cuit" name="cuit" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($formEmpresa['cuit'])?>">
+                        </div><?php
+                      } else { ?>
+                        <span class="col-sm-4 col-form-label">CUIT(*)</span>
+                        <div class="col-sm-8">
+                          <p class="form-control-plaintext"><?=escaparHtml($formEmpresa['cuit'])?></p>
+                          <small class="form-text text-muted">El CUIT solo se puede cargar una vez.</small>
+                        </div><?php
+                      } ?>
+                    </div>
+                  </div>
+                  <div class="col-md-6">
+                    <div class="form-group row">
+                      <label class="col-sm-4 col-form-label" for="email">Email</label>
+                      <div class="col-sm-8">
+                        <input id="email" name="email" type="email" maxlength="99" class="form-control" value="<?=escaparHtml($formEmpresa['email'])?>">
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="col-md-6">
+                    <div class="form-group row">
+                      <label class="col-sm-4 col-form-label" for="id_condicion_iva">Condición frente al IVA(*)</label>
                       <div class="col-sm-8">
                         <select name="id_condicion_iva" id="id_condicion_iva" class="form-control" required="required">
-                          <option value="">Seleccione...</option>
-                          <?php foreach ($condicionesIva as $condicion): ?>
-                          <option value="<?= (int)$condicion['id'] ?>" <?= ((int)$condicion['id'] === (int)$formEmpresa['id_condicion_iva']) ? 'selected' : '' ?>><?= $escape($condicion['condicion_iva']) ?></option>
-                          <?php endforeach; ?>
+                          <option value="">Seleccione...</option><?php
+                          foreach ($condicionesIva as $condicion) { ?>
+                            <option value="<?=(int)$condicion['id']?>"<?php
+                              if ((int)$condicion['id'] === (int)$formEmpresa['id_condicion_iva']) { ?> selected<?php
+                              } ?>><?=escaparHtml($condicion['condicion_iva'])?></option><?php
+                          } ?>
                         </select>
                       </div>
                     </div>
                   </div>
                   <div class="col-md-6">
                     <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">Dirección(*)</label>
-                      <div class="col-sm-8"><input name="direccion" type="text" maxlength="199" class="form-control" required="required" value="<?= $escape($formEmpresa['direccion']) ?>"></div>
-                    </div>
-                    <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">Email</label>
-                      <div class="col-sm-8"><input name="email" type="email" maxlength="99" class="form-control" value="<?= $escape($formEmpresa['email']) ?>"></div>
-                    </div>
-                    <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">Ingresos Brutos(*)</label>
-                      <div class="col-sm-8"><input name="iibb" type="text" maxlength="99" class="form-control" required="required" value="<?= $escape($formEmpresa['iibb']) ?>"></div>
-                    </div>
-                    <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">Fecha inicio de actividades(*)</label>
-                      <div class="col-sm-8"><input name="fecha_inicio_actividades" type="date" class="form-control" required="required" value="<?= $escape($formEmpresa['fecha_inicio_actividades']) ?>"></div>
-                    </div>
-                    <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">CBU emisor FCE</label>
+                      <label class="col-sm-4 col-form-label" for="modalidad_factura_a">Modalidad de factura A</label>
                       <div class="col-sm-8">
-                        <input name="cbu_emisor" type="text" inputmode="numeric" maxlength="22" pattern="[0-9]{22}" class="form-control" placeholder="22 dígitos numéricos" value="<?= $escape($formEmpresa['cbu_emisor']) ?>">
-                        <small class="form-text text-muted">Formato: exactamente 22 dígitos numéricos, sin espacios ni guiones. Se usará como valor predeterminado en facturas de crédito electrónicas.</small>
+                        <select id="modalidad_factura_a" name="modalidad_factura_a" class="form-control"><?php
+                          foreach (FacturacionARCA::modalidadesFacturaA() as $codigoModalidad => $nombreModalidad) { ?>
+                            <option value="<?=escaparHtml($codigoModalidad)?>"<?php
+                              if (($_POST['modalidad_factura_a'] ?? $company['modalidad_factura_a'] ?? 'comun') === $codigoModalidad) { ?> selected<?php
+                              } ?>><?=escaparHtml($nombreModalidad)?></option><?php
+                          } ?>
+                        </select>
                       </div>
                     </div>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="col-md-6">
                     <div class="form-group row">
-                      <label class="col-sm-4 col-form-label">Alias CBU emisor</label>
+                      <label class="col-sm-4 col-form-label" for="iibb">Ingresos Brutos(*)</label>
                       <div class="col-sm-8">
-                        <input name="alias_cbu" type="text" maxlength="20" pattern="[A-Za-z0-9.-]{6,20}" class="form-control" placeholder="Ej.: mi.alias-cbu" value="<?= $escape($formEmpresa['alias_cbu']) ?>">
+                        <input id="iibb" name="iibb" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($formEmpresa['iibb'])?>">
+                      </div>
+                    </div>
+                  </div>
+                  <div class="col-md-6">
+                    <div class="form-group row">
+                      <label class="col-sm-4 col-form-label" for="cbu_emisor">CBU del emisor</label>
+                      <div class="col-sm-8">
+                        <input id="cbu_emisor" name="cbu_emisor" type="text" inputmode="numeric" maxlength="22" pattern="[0-9]{22}" class="form-control" placeholder="22 dígitos numéricos" value="<?=escaparHtml($formEmpresa['cbu_emisor'])?>">
+                        <small class="form-text text-muted">Se reutiliza para FCE y para la modalidad A con CBU informada.</small>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="row">
+                  <div class="col-md-6">
+                    <div class="form-group row">
+                      <label class="col-sm-4 col-form-label" for="fecha_inicio_actividades">Fecha inicio de actividades(*)</label>
+                      <div class="col-sm-8">
+                        <input id="fecha_inicio_actividades" name="fecha_inicio_actividades" type="date" class="form-control" required="required" value="<?=escaparHtml($formEmpresa['fecha_inicio_actividades'])?>">
+                      </div>
+                    </div>
+                  </div>
+                  <div class="col-md-6">
+                    <div class="form-group row">
+                      <label class="col-sm-4 col-form-label" for="alias_cbu">Alias CBU emisor</label>
+                      <div class="col-sm-8">
+                        <input id="alias_cbu" name="alias_cbu" type="text" maxlength="20" pattern="[A-Za-z0-9.-]{6,20}" class="form-control" placeholder="Ej.: mi.alias-cbu" value="<?=escaparHtml($formEmpresa['alias_cbu'])?>">
                         <small class="form-text text-muted">Formato: entre 6 y 20 caracteres; letras, números, punto o guion.</small>
                       </div>
                     </div>
@@ -424,7 +494,7 @@ $escape = static function ($value): string {
                   <ul id="puntosVentaImportados" class="arca-import-list list-unstyled"></ul>
                 </div>
                 <div class="dt-ext table-responsive">
-                  <table class="display table table-bordered table-sm dynamic-grid-table" id="tablaPuntosVenta">
+                  <table class="display table table-bordered table-sm" id="tablaPuntosVenta">
                     <thead>
                       <tr><th>Punto de venta</th><th>Tipos de comprobante ARCA</th><th></th></tr>
                     </thead>
@@ -437,11 +507,19 @@ $escape = static function ($value): string {
                         </td>
                         <td>
                           <select class="form-control arca-point-types" multiple name="puntos[<?= $index ?>][tipos][]">
-                            <?php foreach ($types as $type): ?>
-                              <option value="<?= (int)$type['codigo'] ?>" <?= in_array((int)$type['codigo'], $point['tipos'], true) ? 'selected' : '' ?>>
-                                <?= (int)$type['codigo'] ?> — <?= $escape($type['descripcion']) ?>
-                              </option>
-                            <?php endforeach; ?>
+                            <?php
+                            foreach ($types as $type) {
+                              $seleccionado = in_array((int)$type['codigo'], $point['tipos'], true);
+                              $emitible = isset(FacturacionARCA::tiposComprobanteEmitibles()[(int)$type['codigo']]);
+                              if (!$emitible && !$seleccionado) {
+                                continue;
+                              } ?>
+                              <option value="<?=(int)$type['codigo']?>"<?php
+                                if ($seleccionado) { ?> selected<?php
+                                } ?>><?=(int)$type['codigo']?> — <?=escaparHtml($type['descripcion'])?><?php
+                                if (!$emitible) { ?> (sin circuito de emisión)<?php
+                                } ?></option><?php
+                            } ?>
                           </select>
                         </td>
                         <td><button type="button" class="btn btn-link p-0 quitarPuntoVenta" title="Quitar punto de venta"><img src="img/icon_baja.png" width="24" height="25" border="0" alt="Quitar" title="Quitar"></button></td>
@@ -463,7 +541,7 @@ $escape = static function ($value): string {
                 <p class="text-muted mt-2">Se consultan desde Constancia de Inscripción para el CUIT de esta empresa. Estarán disponibles como selección opcional al cargar facturas.</p>
                 <div id="estadoConsultaActividadesArca" class="mb-2" role="status"></div>
                 <div class="dt-ext table-responsive">
-                  <table class="display table table-bordered table-sm dynamic-grid-table" id="tablaActividadesArca">
+                  <table class="display table table-bordered table-sm" id="tablaActividadesArca">
                     <thead>
                       <tr>
                         <th>Régimen</th>
@@ -586,7 +664,8 @@ $escape = static function ($value): string {
   <script>
     (function () {
       const body = document.getElementById('puntosVentaConfigurados');
-      const typeCatalog = <?= json_encode($types, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
+      const typeCatalog = <?=json_encode($types, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
+      const tiposEmitibles = <?=json_encode(FacturacionARCA::tiposComprobanteEmitibles(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)?>;
       let nextPointIndex = <?= count($pointRows) ?>;
 
       const txtEspanol = {
@@ -674,6 +753,9 @@ $escape = static function ($value): string {
         types.multiple = true;
         types.name = 'puntos[' + nextPointIndex + '][tipos][]';
         typeCatalog.forEach(function (type) {
+          if (!tiposEmitibles[type.codigo]) {
+            return;
+          }
           const option = new Option(type.codigo + ' — ' + type.descripcion, type.codigo);
           option.selected = (selectedTypes || []).map(Number).includes(Number(type.codigo));
           types.add(option);
@@ -740,7 +822,9 @@ $escape = static function ($value): string {
           });
           const data = await response.json();
           if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudieron consultar los catálogos.');
-          typeCatalog.splice(0, typeCatalog.length, ...data.tipos_comprobante);
+          typeCatalog.splice(0, typeCatalog.length, ...data.tipos_comprobante.filter(function(tipo) {
+            return Boolean(tiposEmitibles[tipo.codigo]);
+          }));
           document.querySelectorAll('.arca-point-types').forEach(function (select) {
             const selected = new Set(Array.from(select.selectedOptions).map(function (option) {
               return option.value;
@@ -758,6 +842,15 @@ $escape = static function ($value): string {
           const savedNumbers = new Set(Array.from(body.querySelectorAll('input[name$="[numero]"]')).map(function (input) {
             return Number(input.value);
           }));
+          data.puntos_venta.forEach(function(point) {
+            body.querySelectorAll('.arca-point-row').forEach(function(fila) {
+              var numero = fila.querySelector('input[name$="[numero]"]');
+              var modalidad = fila.querySelector('input[name$="[emision_tipo]"]');
+              if (numero && modalidad && Number(numero.value) === Number(point.numero)) {
+                modalidad.value = point.emision_tipo || '';
+              }
+            });
+          });
           const activePoints = data.puntos_venta.filter(function (point) {
             return !point.bloqueado && !point.fecha_baja && !savedNumbers.has(Number(point.numero));
           });
@@ -778,6 +871,10 @@ $escape = static function ($value): string {
           });
           status.textContent = 'Catálogo de tipos actualizado (' + data.tipos_comprobante.length + '). Seleccione los puntos de venta que desea guardar y asócieles los tipos habilitados.';
           status.className = 'text-success';
+          if (Array.isArray(data.avisos) && data.avisos.length) {
+            status.textContent += ' ' + data.avisos.join(' ');
+            status.className = 'text-warning';
+          }
           if (activePoints.length === 0) {
             const empty = document.createElement('li');
             empty.textContent = 'No hay puntos de venta nuevos activos para agregar.';

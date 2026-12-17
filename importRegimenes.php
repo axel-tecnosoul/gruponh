@@ -7,6 +7,7 @@
 
     require 'database.php';
     require 'vendor/autoload.php';
+    require_once __DIR__ . '/FacturacionARCA.php';
     use PhpOffice\PhpSpreadsheet\IOFactory;
 
     $resultado = null;
@@ -29,23 +30,60 @@
                 $worksheet = $spreadsheet->getActiveSheet();
                 $rows = $worksheet->toArray();
 
+                $columnas = [];
+                foreach ($rows[0] ?? [] as $indice => $encabezado) {
+                    $columnas[strtolower(trim((string)$encabezado))] = $indice;
+                }
+                $columnasNecesarias = ['res_cod', 'res_art', 'res_desc', 'res_monto', 'res_porcentaje',
+                    'res_signocpr', 'res_signovta', 'res_claseimp', 'res_tipoimp', 'res_computovta', 'res_habili'];
+                foreach ($columnasNecesarias as $columna) {
+                    if (!array_key_exists($columna, $columnas)) {
+                        throw new RuntimeException('El Excel de Bejerman no contiene la columna ' . $columna . '.');
+                    }
+                }
+                $leerColumna = static function (array $fila, string $nombre) use ($columnas): string {
+                    return trim((string)($fila[$columnas[$nombre]] ?? ''));
+                };
+
                 $insertados = 0;
                 $actualizados = 0;
                 $existentes = [];
                 $pdo->beginTransaction();
 
-                $qExiste = $pdo->prepare("SELECT id FROM regimenes_facturacion WHERE codigo = ? AND COALESCE(articulo,'') = COALESCE(?,'')");
-                $qInsert = $pdo->prepare("INSERT INTO regimenes_facturacion (codigo, articulo, regimen, porcentaje, monto, signo_cpr, signo_vta, anulado) VALUES (?, ?, ?, ?, ?, ?, ?, 0)");
-                $qUpdate = $pdo->prepare("UPDATE regimenes_facturacion SET regimen = ?, porcentaje = ?, monto = ?, signo_cpr = ?, signo_vta = ?, anulado = 0 WHERE codigo = ? AND COALESCE(articulo,'') = COALESCE(?,'')");
+                $qExiste = $pdo->prepare("SELECT id, clase_impuesto_bejerman, tipo_regimen_bejerman, computo_venta_bejerman, codigo_tributo_arca FROM regimenes_facturacion WHERE codigo = ? AND COALESCE(articulo,'') = COALESCE(?,'') FOR UPDATE");
+                $qInsert = $pdo->prepare("INSERT INTO regimenes_facturacion (codigo, articulo, regimen, porcentaje, monto, signo_cpr, signo_vta, clase_impuesto_bejerman, tipo_regimen_bejerman, computo_venta_bejerman, habilitado_bejerman, anulado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)");
+                $qUpdate = $pdo->prepare("UPDATE regimenes_facturacion SET regimen = ?, porcentaje = ?, monto = ?, signo_cpr = ?, signo_vta = ?, clase_impuesto_bejerman = ?, tipo_regimen_bejerman = ?, computo_venta_bejerman = ?, habilitado_bejerman = ?, codigo_tributo_arca = ?, anulado = 0 WHERE codigo = ? AND COALESCE(articulo,'') = COALESCE(?,'')");
 
                 foreach ($rows as $i => $row) {
-                    $codigo     = trim((string)($row[0] ?? ''));
-                    $articulo   = trim((string)($row[1] ?? ''));
-                    $regimen    = trim((string)($row[2] ?? ''));
-                    $monto      = str_replace(',', '.', trim((string)($row[8] ?? '')));
-                    $porcentaje = str_replace(',', '.', trim((string)($row[9] ?? '')));
-                    $signoCpr   = trim((string)($row[13] ?? ''));
-                    $signoVta   = trim((string)($row[15] ?? ''));
+                    if ($i === 0) {
+                        continue;
+                    }
+                    $codigo = $leerColumna($row, 'res_cod');
+                    $articulo = $leerColumna($row, 'res_art');
+                    $regimen = $leerColumna($row, 'res_desc');
+                    $monto = str_replace(',', '.', $leerColumna($row, 'res_monto'));
+                    $porcentaje = str_replace(',', '.', $leerColumna($row, 'res_porcentaje'));
+                    $signoCpr = $leerColumna($row, 'res_signocpr');
+                    $signoVta = $leerColumna($row, 'res_signovta');
+                    $datosBejerman = [];
+                    foreach (['clase_impuesto_bejerman' => 'res_claseimp', 'tipo_regimen_bejerman' => 'res_tipoimp', 'computo_venta_bejerman' => 'res_computovta'] as $campo => $columna) {
+                        $valor = $leerColumna($row, $columna);
+                        $datosBejerman[$campo] = null;
+                        if ($valor !== '' && strtoupper($valor) !== 'NULL') {
+                            if (!ctype_digit($valor) || (int)$valor < 1 || (int)$valor > 255) {
+                                throw new RuntimeException('Código Bejerman inválido en la fila ' . ($i + 1) . '.');
+                            }
+                            $datosBejerman[$campo] = (int)$valor;
+                        }
+                    }
+                    $habilitado = strtolower($leerColumna($row, 'res_habili'));
+                    if (!in_array($habilitado, ['true', 'false', '1', '0', ''], true)) {
+                        throw new RuntimeException('La habilitación Bejerman de la fila ' . ($i + 1) . ' no es válida.');
+                    }
+                    $habilitadoBejerman = 0;
+                    if (in_array($habilitado, ['true', '1'], true)) {
+                        $habilitadoBejerman = 1;
+                    }
 
                     $esEncabezado = (
                         stripos($codigo, 'res_cod')  !== false ||
@@ -62,19 +100,30 @@
                         continue;
                     }
 
-                    $porcentaje = $porcentaje !== '' ? (float)$porcentaje : 0;
-                    $monto      = $monto      !== '' ? (float)$monto      : 0;
-                    $signoCpr   = in_array($signoCpr, ['1', '2']) ? (int)$signoCpr : 1;
-                    $signoVta   = in_array($signoVta, ['1', '2']) ? (int)$signoVta : 1;
+                    if (($porcentaje !== '' && !is_numeric($porcentaje)) || ($monto !== '' && !is_numeric($monto))) {
+                        throw new RuntimeException('Monto o porcentaje inválido en la fila ' . ($i + 1) . '.');
+                    }
+                    $porcentaje = (float)$porcentaje;
+                    $monto = (float)$monto;
+                    if (!in_array($signoCpr, ['1', '2'], true) || !in_array($signoVta, ['1', '2'], true)) {
+                        throw new RuntimeException('Signo de régimen inválido en la fila ' . ($i + 1) . '.');
+                    }
+                    $signoCpr = (int)$signoCpr;
+                    $signoVta = (int)$signoVta;
 
                     $qExiste->execute([$codigo, $articulo]);
                     $existente = $qExiste->fetch(PDO::FETCH_ASSOC);
 
                     if ($existente) {
-                        $qUpdate->execute([$regimen, $porcentaje, $monto, $signoCpr, $signoVta, $codigo, $articulo]);
+                        $codigoTributo = FacturacionARCA::tratamientoRegimenTrasImportacion($existente, $datosBejerman);
+                        $qUpdate->execute([$regimen, $porcentaje, $monto, $signoCpr, $signoVta,
+                            $datosBejerman['clase_impuesto_bejerman'], $datosBejerman['tipo_regimen_bejerman'],
+                            $datosBejerman['computo_venta_bejerman'], $habilitadoBejerman, $codigoTributo, $codigo, $articulo]);
                         $actualizados++;
                     } else {
-                        $qInsert->execute([$codigo, $articulo, $regimen, $porcentaje, $monto, $signoCpr, $signoVta]);
+                        $qInsert->execute([$codigo, $articulo, $regimen, $porcentaje, $monto, $signoCpr, $signoVta,
+                            $datosBejerman['clase_impuesto_bejerman'], $datosBejerman['tipo_regimen_bejerman'],
+                            $datosBejerman['computo_venta_bejerman'], $habilitadoBejerman]);
                         $insertados++;
                     }
 
@@ -100,7 +149,9 @@
                 $pdo->prepare($sql)->execute([$_SESSION['user']['id']]);
 
             } catch (Exception $e) {
-                $pdo->rollBack();
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
                 $errores[] = "Error al procesar el archivo: " . $e->getMessage();
             }
         } else {
@@ -150,10 +201,14 @@
                       <strong>A:</strong> Código (res_Cod) &nbsp;|&nbsp;
                       <strong>B:</strong> Artículo (res_Art) &nbsp;|&nbsp;
                       <strong>C:</strong> Descripción (res_Desc) &nbsp;|&nbsp;
-                      <strong>I:</strong> Porcentaje (res_Porcentaje) &nbsp;|&nbsp;
-                      <strong>J:</strong> Monto (res_Monto) &nbsp;|&nbsp;
+                      <strong>J:</strong> Porcentaje (res_Porcentaje) &nbsp;|&nbsp;
+                      <strong>K:</strong> Monto (res_Monto) &nbsp;|&nbsp;
                       <strong>N:</strong> Signo Compras (res_SignoCpr) &nbsp;|&nbsp;
                       <strong>P:</strong> Signo Ventas (res_SignoVta)<br>
+                      <strong>D:</strong> Clase de impuesto &nbsp;|&nbsp;
+                      <strong>E:</strong> Tipo de régimen &nbsp;|&nbsp;
+                      <strong>Q:</strong> Cómputo de ventas &nbsp;|&nbsp;
+                      <strong>W:</strong> Habilitado<br>
                       <small>Signo = 1 ⇒ el importe se suma al comprobante (positivo); Signo = 2 ⇒ resta (negativo). Si el código + artículo ya existe, se actualiza régimen, porcentaje, monto y signos. Registros no presentes en el Excel se marcan como anulados.</small>
                     </div>
 

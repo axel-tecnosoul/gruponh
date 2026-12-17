@@ -1,50 +1,67 @@
 <?php
-    require("config.php");
-    if (empty($_SESSION['user'])) {
-        header("Location: index.php");
-        die("Redirecting to index.php");
+require('config.php');
+require_once __DIR__ . '/FacturacionARCA.php';
+if (!tienePermiso(388)) {
+    http_response_code(403);
+    exit('No tiene permiso para modificar regímenes.');
+}
+$id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
+if (!$id || $id < 1) {
+    http_response_code(400);
+    exit('El régimen seleccionado no es válido.');
+}
+$pdo = Database::connect();
+$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$consulta = $pdo->prepare('SELECT * FROM regimenes_facturacion WHERE id = ?');
+$consulta->execute([$id]);
+$data = $consulta->fetch(PDO::FETCH_ASSOC);
+if (!$data) {
+    http_response_code(404);
+    exit('El régimen ya no existe.');
+}
+if (empty($_SESSION['csrf_regimen'])) {
+    $_SESSION['csrf_regimen'] = bin2hex(random_bytes(32));
+}
+$tratamientosArca = FacturacionARCA::tratamientosTributoArca();
+$tratamientoGuardado = $data['codigo_tributo_arca'] ?? null;
+$tratamientoSugerido = FacturacionARCA::sugerirTratamientoTributoArca($data);
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $token = $_POST['csrf_token'] ?? null;
+    if (!is_string($token) || !hash_equals($_SESSION['csrf_regimen'], $token)) {
+        http_response_code(403);
+        exit('La sesión del formulario expiró.');
     }
-    
-    require 'database.php';
-
-    $id = null;
-    if (!empty($_GET['id'])) {
-        $id = $_REQUEST['id'];
+    $codigoTributo = $_POST['codigo_tributo_arca'] ?? '';
+    if (!is_string($codigoTributo) || ($codigoTributo !== ''
+        && (!ctype_digit($codigoTributo) || !isset($tratamientosArca[(int)$codigoTributo])))) {
+        http_response_code(400);
+        exit('Seleccione un tratamiento ARCA válido.');
     }
-    
-    if (null==$id) {
-        header("Location: listarRegimenes.php");
-    }
-    
-    if (!empty($_POST)) {
-        
-        // insert data
-        $pdo = Database::connect();
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        
-        $sql = "UPDATE `regimenes_facturacion` set `regimen` = ?, `porcentaje` = ?, `monto` = ? where id = ?";
-        $q = $pdo->prepare($sql);
-        $q->execute([$_POST['regimen'],$_POST['porcentaje'],$_POST['monto'],$_GET['id']]);
-
-		$sql = "INSERT INTO logs(`fecha_hora`, `id_usuario`, `detalle_accion`,`modulo`,link) VALUES (now(),?,'Modificación de regimen','Regimenes','')";
-		$q = $pdo->prepare($sql);
-		$q->execute(array($_SESSION['user']['id']));
-        
-        Database::disconnect();
-        
-        header("Location: listarRegimenes.php");
+    if ($codigoTributo === '') {
+        $codigoTributo = null;
     } else {
-        $pdo = Database::connect();
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $sql = "SELECT `id`, `codigo`, `articulo`, `regimen`, `porcentaje`, `monto`, `anulado` FROM `regimenes_facturacion` WHERE id = ? ";
-        $q = $pdo->prepare($sql);
-        $q->execute([$id]);
-        $data = $q->fetch(PDO::FETCH_ASSOC);
-        
-        Database::disconnect();
+        $codigoTributo = (int)$codigoTributo;
     }
-    
-?>
+    $pdo->beginTransaction();
+    try {
+        // Los datos maestros se actualizan exclusivamente desde el Excel de Bejerman.
+        $consulta = $pdo->prepare('UPDATE regimenes_facturacion SET codigo_tributo_arca = ? WHERE id = ?');
+        $consulta->execute([$codigoTributo, $id]);
+        $consulta = $pdo->prepare("INSERT INTO logs (fecha_hora, id_usuario, detalle_accion, modulo, link) VALUES (NOW(), ?, 'Configuración del tratamiento ARCA de un régimen', 'Regimenes', '')");
+        $consulta->execute([$_SESSION['user']['id']]);
+        $pdo->commit();
+    } catch (Throwable $error) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $error;
+    }
+    Database::disconnect();
+    header('Location: listarRegimenes.php', true, 303);
+    exit;
+}
+$datosImportados = FacturacionARCA::datosBejermanRegimen($data);
+Database::disconnect(); ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -63,7 +80,7 @@
         <!-- Page Sidebar Start-->
         <!-- Right sidebar Ends-->
         <div class="page-body"><?php
-          $ubicacion="Modificar Regimen";
+          $ubicacion="Configurar tratamiento ARCA del régimen";
           include_once("head_page.php")?>
           <!-- Container-fluid starts-->
           <div class="container-fluid">
@@ -73,39 +90,72 @@
                   <div class="card-header">
                     <h5><?=$ubicacion?></h5>
                   </div>
-				  <form class="form theme-form" role="form" method="post" action="modificarRegimen.php?id=<?php echo $id?>">
+				  <form class="form theme-form" role="form" method="post" action="modificarRegimen.php?id=<?=$id?>">
                     <div class="card-body">
+                      <input type="hidden" name="csrf_token" value="<?=escaparHtml($_SESSION['csrf_regimen'])?>">
                       <div class="row">
-                        <div class="col">
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Código</label>
-							<div class="col-sm-9"><input name="codigo" type="text" maxlength="99" class="form-control" readonly value="<?php echo $data['codigo']; ?>"></div>
-						  </div>
-						  <div class="form-group row">
-							<label class="col-sm-3 col-form-label">Artículo</label>
-							<div class="col-sm-9"><input name="articulo" type="text" maxlength="99" class="form-control" readonly value="<?php echo $data['articulo']; ?>"></div>
-						  </div>
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Regimen(*)</label>
-							<div class="col-sm-9"><input name="regimen" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['regimen']; ?>"></div>
-						  </div>
-						  <div class="form-group row">
-							<label class="col-sm-3 col-form-label">Porcentaje(*)</label>
-							<div class="col-sm-9"><input name="porcentaje" type="number" step="0.01" class="form-control" required="required" value="<?php echo $data['porcentaje']; ?>"></div>
-						  </div>
-						  <div class="form-group row">
-							<label class="col-sm-3 col-form-label">Monto</label>
-							<div class="col-sm-9"><input name="monto" type="number" step="0.01" class="form-control" value="<?php echo $data['monto']; ?>"></div>
-						  </div>
-						
-						
-						
+                        <div class="col-md-6">
+                          <div class="form-group row">
+                            <span class="col-sm-4 col-form-label">Código / artículo</span>
+                            <div class="col-sm-8">
+                              <p class="form-control-plaintext"><?=escaparHtml((string)$data['codigo'])?> / <?=escaparHtml((string)$data['articulo'])?></p>
+                            </div>
+                          </div>
+                          <div class="form-group row">
+                            <span class="col-sm-4 col-form-label">Régimen</span>
+                            <div class="col-sm-8">
+                              <p class="form-control-plaintext"><?=escaparHtml($data['regimen'])?></p>
+                            </div>
+                          </div>
+                          <div class="form-group row">
+                            <span class="col-sm-4 col-form-label">Porcentaje</span>
+                            <div class="col-sm-8">
+                              <p class="form-control-plaintext"><?=number_format((float)$data['porcentaje'], 2, ',', '.')?>%</p>
+                            </div>
+                          </div>
+                          <div class="form-group row">
+                            <span class="col-sm-4 col-form-label">Monto</span>
+                            <div class="col-sm-8">
+                              <p class="form-control-plaintext"><?=number_format((float)$data['monto'], 2, ',', '.')?></p>
+                            </div>
+                          </div>
+                          <div class="form-group row">
+                            <label class="col-sm-4 col-form-label" for="codigo_tributo_arca">Tratamiento en ARCA</label>
+                            <div class="col-sm-8">
+                              <select id="codigo_tributo_arca" name="codigo_tributo_arca" class="form-control">
+                                <option value="">Pendiente de definir</option><?php
+                                foreach ($tratamientosArca as $codigoTratamiento => $nombreTratamiento) { ?>
+                                  <option value="<?=$codigoTratamiento?>"<?php
+                                    if ($tratamientoGuardado !== null && (int)$tratamientoGuardado === $codigoTratamiento) { ?> selected<?php
+                                    } ?>><?=escaparHtml($nombreTratamiento)?></option><?php
+                                } ?>
+                              </select>
+                              <small class="form-text text-muted">Guardar confirma el tratamiento para las próximas facturas.</small><?php
+                              if ($tratamientoGuardado === null && $tratamientoSugerido !== null) { ?>
+                                <small class="form-text text-muted">Sugerido por los datos de Bejerman: <?=escaparHtml($tratamientosArca[$tratamientoSugerido])?>.</small>
+                                <button type="button" id="aplicarTratamientoSugerido" class="btn btn-link btn-sm p-0" data-tratamiento="<?=$tratamientoSugerido?>" title="Aplicar el tratamiento sugerido" aria-label="Aplicar el tratamiento sugerido">
+                                  <i class="fa fa-check" aria-hidden="true"></i>
+                                </button><?php
+                              } ?>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="col-md-6">
+                          <h6>Datos importados de Bejerman</h6><?php
+                          foreach ($datosImportados as $etiqueta => $descripcion) { ?>
+                            <div class="form-group row">
+                              <span class="col-sm-5 col-form-label"><?=escaparHtml($etiqueta)?></span>
+                              <div class="col-sm-7">
+                                <p class="form-control-plaintext"><?=escaparHtml($descripcion)?></p>
+                              </div>
+                            </div><?php
+                          } ?>
                         </div>
                       </div>
                     </div>
                     <div class="card-footer">
                       <div class="col-sm-9 offset-sm-3">
-                        <button class="btn btn-primary" type="submit">Modificar</button>
+                        <button class="btn btn-primary" type="submit">Guardar</button>
 						<a onclick="document.location.href='listarRegimenes.php'" class="btn btn-light">Volver</a>
                       </div>
                     </div>
@@ -145,5 +195,13 @@
     <!-- Plugin used-->
 	<script src="assets/js/select2/select2.full.min.js"></script>
     <script src="assets/js/select2/select2-custom.js"></script>
+    <script>
+      var aplicarSugerencia = document.getElementById('aplicarTratamientoSugerido');
+      if (aplicarSugerencia) {
+        aplicarSugerencia.addEventListener('click', function() {
+          document.getElementById('codigo_tributo_arca').value = aplicarSugerencia.dataset.tratamiento;
+        });
+      }
+    </script>
   </body>
 </html>

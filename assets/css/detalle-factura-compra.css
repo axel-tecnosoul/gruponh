@@ -1,0 +1,85 @@
+.detalle-factura-compra > thead > tr > th {
+  background-color: #CCDBDF;
+  padding: 8px 10px;
+  white-space: nowrap;
+}
+
+#dataTables-example667 > thead > tr > th {
+  padding-right: 18px;
+}
+
+.detalle-factura-compra > tbody > tr > td {
+  padding: 8px 10px;
+}
+
+.detalle-factura-compra > thead > tr > th:nth-child(2),
+.detalle-factura-compra > tbody > tr > td:nth-child(2) {
+  min-width: 140px;
+}
+
+.detalle-factura-compra > thead > tr > th:nth-child(3),
+.detalle-factura-compra > tbody > tr > td:nth-child(3) {
+  min-width: 170px;
+}
+
+.detalle-factura-compra > thead > tr > th:nth-child(5),
+.detalle-factura-compra > thead > tr > th:nth-child(6),
+.detalle-factura-compra > thead > tr > th:nth-child(7),
+.detalle-factura-compra > tbody > tr > td:nth-child(5),
+.detalle-factura-compra > tbody > tr > td:nth-child(6),
+.detalle-factura-compra > tbody > tr > td:nth-child(7) {
+  white-space: nowrap;
+}
+
+#dataTables-example667 > thead > tr > th:nth-child(4),
+#dataTables-example667 > tbody > tr > td:nth-child(4) {
+  min-width: 460px;
+}
+
+#detalleFacturaCompra {
+  background-color: #fff;
+}
+
+.detalle-factura-compra .imputaciones-factura-compra,
+.detalle-factura-compra .imputaciones-factura-compra tr,
+.detalle-factura-compra .imputaciones-factura-compra th,
+.detalle-factura-compra .imputaciones-factura-compra td {
+  background-color: transparent;
+}
+
+.imputaciones-factura-compra {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 380px;
+  font-size: 12px;
+}
+
+.imputaciones-factura-compra .imputacion-concepto-col {
+  width: 40%;
+}
+
+.imputaciones-factura-compra .imputacion-cantidad-col {
+  width: 15%;
+}
+
+.imputaciones-factura-compra .imputacion-precio-col,
+.imputaciones-factura-compra .imputacion-subtotal-col {
+  width: 22.5%;
+}
+
+.detalle-factura-compra .imputaciones-factura-compra th,
+.detalle-factura-compra .imputaciones-factura-compra td {
+  padding: 2px 4px;
+  overflow-wrap: anywhere;
+}
+
+#dataTables-example667.detalle-factura-compra {
+  max-width: none;
+  white-space: normal;
+}
+
+.detalle-factura-compra .imputaciones-factura-compra th:not(:first-child),
+.detalle-factura-compra .imputaciones-factura-compra td:not(:first-child) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}

@@ -127,8 +127,8 @@ function abrirMenu($op) {
 				<?php if(tienePermiso(369)){?><li><a href="listarOrdenesCompraClientes.php"><i class="fa fa-circle"></i>Ordenes</a></li><?php }?>
 				<?php if(tienePermiso(373)){?><li><a href="listarCertificadosMaestros.php"><i class="fa fa-circle"></i>Certificados</a></li><?php }?>
 				<?php if(tienePermiso(379)){?><li><a href="listarPolizas.php"><i class="fa fa-circle"></i>Polizas</a></li><?php }?>
+        <?php if(tienePermiso(393)){?><li><a href="listarEmpresas.php"><i class="fa fa-circle"></i>Empresas</a></li><?php }?>
 				<?php if(tienePermiso(386)){?><li><a href="listarRegimenes.php"><i class="fa fa-circle"></i>Regimenes</a></li><?php }?>
-				<?php if(tienePermiso(393)){?><li><a href="listarEmpresas.php"><i class="fa fa-circle"></i>Empresas</a></li><?php }?>
 				<?php if(tienePermiso(259)||tienePermiso(391)||tienePermiso(263)||tienePermiso(335)||tienePermiso(367)||tienePermiso(369)||tienePermiso(373)||tienePermiso(379)||tienePermiso(386)){?><li><a href="listarConceptosContables.php"><i class="fa fa-circle"></i>Conceptos Contables</a></li><?php }?>
 				</ul>
 			</li><?php }?>

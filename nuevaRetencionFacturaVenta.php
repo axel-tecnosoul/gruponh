@@ -1,53 +1,65 @@
 <?php
-    require("config.php");
-    if (empty($_SESSION['user'])) {
-        header("Location: index.php");
-        die("Redirecting to index.php");
+require('config.php');
+if (empty($_SESSION['user'])) {
+    header('Location: index.php');
+    exit;
+}
+require_once __DIR__ . '/FacturacionARCA.php';
+$pdo = Database::connect();
+$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+try {
+    $idFactura = $_GET['id'] ?? null;
+    $csrfToken = FacturacionARCA::prepararEdicionFacturaVenta($pdo, $idFactura);
+    $idFactura = (int)$idFactura;
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        $valorMonto = $_POST['monto'] ?? null;
+        if (!is_scalar($valorMonto) || filter_var($valorMonto, FILTER_VALIDATE_FLOAT) === false || !is_finite((float)$valorMonto) || (float)$valorMonto < 0) {
+            throw new RuntimeException('El importe no es válido.');
+        }
+        $consultaTipo = $pdo->prepare('SELECT id_tipo_comprobante FROM facturas_venta WHERE id = ?');
+        $consultaTipo->execute([$idFactura]);
+        if (codigoArcaDesdeTipo($consultaTipo->fetchColumn()) === 19) {
+            throw new RuntimeException('Las percepciones locales no se incorporan a esta factura de exportación.');
+        }
+        $regimen = FacturacionARCA::configurarRegimenDesdeFactura(
+            $pdo, $_POST['id_regimen'] ?? null, $_POST['codigo_tributo_arca'] ?? null, $_POST['huella_clasificacion'] ?? null
+        );
+        $monto = (float)$valorMonto;
+        $montoSignado = abs($monto);
+        if ((int)$regimen['signo_vta'] === 2) {
+            $montoSignado = -abs($monto);
+        }
+        $porcentaje = (float)$regimen['porcentaje'];
+        $base = $monto;
+        if ($porcentaje > 0) {
+            $base = round($monto / ($porcentaje / 100), 2);
+        }
+        $consulta = $pdo->prepare('INSERT INTO facturas_venta_retenciones (id_factura_venta, regimen_text, codigo, articulo, monto, porcentaje, base_imponible) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        $consulta->execute([$idFactura, $regimen['regimen'], $regimen['codigo'], $regimen['articulo'], $montoSignado, $porcentaje, $base]);
+        FacturacionARCA::recalcularFacturaVenta($pdo, $idFactura);
+        $pdo->commit();
+        Database::disconnect();
+        if (!empty($_POST['btn2'])) {
+            header('Location: listarFacturasVenta.php', true, 303);
+        } else {
+            header('Location: nuevaRetencionFacturaVenta.php?id=' . $idFactura, true, 303);
+        }
+        exit;
     }
-    
-    require 'database.php';
-    
-    if (!empty($_POST)) {
-        
-        // insert data
-        $pdo = Database::connect();
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-		
-		$qSigno = $pdo->prepare("SELECT signo_vta FROM `regimenes_facturacion` WHERE id = ?");
-		$qSigno->execute([$_POST['id_regimen']]);
-		$signoVta = (int)$qSigno->fetchColumn();
-		$monto = floatval($_POST['monto']);
-		$montoSignado = $signoVta === 2 ? -abs($monto) : abs($monto);
-
-		$sql = "INSERT INTO `facturas_venta_retenciones`(`id_factura_venta`, `regimen_text`, `codigo`, `articulo`, `monto`, `porcentaje`, `base_imponible`)
-		        SELECT ?, rf.`regimen`, rf.`codigo`, rf.`articulo`, ?, rf.`porcentaje`,
-		               CASE WHEN rf.`porcentaje` > 0 THEN ? / (rf.`porcentaje` / 100) ELSE ? END
-		        FROM `regimenes_facturacion` rf WHERE rf.`id` = ?";
-		$q = $pdo->prepare($sql);		   
-		$q->execute([$_GET['id'],$montoSignado,$monto,$monto,$_POST['id_regimen']]);
-        
-		$idRetencion = $pdo->lastInsertId();
-		
-		$sql = "update `facturas_venta` set  `otros` = `otros` + ?, `total` = `total` + ? where id = ?";
-		$q = $pdo->prepare($sql);		   
-		$q->execute([$montoSignado, $montoSignado, $_GET['id']]);
-		
-		
-        Database::disconnect();
-		if (!empty($_POST['btn2'])) {
-			header("Location: listarFacturasVenta.php");
-		} else {
-			header("Location: nuevaRetencionFacturaVenta.php?id=".$_GET['id']);
-		}
-		
-    } else {
-		$pdo = Database::connect();
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        Database::disconnect();
-		
-	}
-    
-?>
+} catch (Throwable $error) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    http_response_code(400);
+    exit(escaparHtml($error->getMessage()));
+}
+$regimenesDisponibles = $pdo->query('SELECT * FROM regimenes_facturacion WHERE anulado = 0 AND (habilitado_bejerman = 1 OR habilitado_bejerman IS NULL) ORDER BY regimen')->fetchAll(PDO::FETCH_ASSOC);
+$datosRegimenesFormularioArca = FacturacionARCA::datosFormularioRegimenes($regimenesDisponibles);
+$tiposTributoRegimenFactura = FacturacionARCA::tratamientosTributoArca();
+$consultaRetenciones = $pdo->prepare("SELECT id, COALESCE(regimen_text, codigo, articulo, '') AS regimen, monto FROM facturas_venta_retenciones WHERE id_factura_venta = ?");
+$consultaRetenciones->execute([$idFactura]);
+$retencionesFactura = $consultaRetenciones->fetchAll(PDO::FETCH_ASSOC);
+Database::disconnect(); ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -78,7 +90,8 @@
                   <div class="card-header">
                     <h5><?=$ubicacion?></h5>
                   </div>
-				<form class="form theme-form" role="form" method="post" action="nuevaRetencionFacturaVenta.php?id=<?php echo $_GET['id'];?>">
+				<form class="form theme-form" role="form" method="post" action="nuevaRetencionFacturaVenta.php?id=<?=$idFactura?>">
+                    <input type="hidden" name="csrf_token" value="<?=escaparHtml($csrfToken)?>">
                     <div class="card-body">
                       <div class="row">
                         <div class="col">
@@ -93,51 +106,39 @@
 									  <th>Eliminar</th>
 								  </tr>
 								</thead>
-								<tbody>
-								  <?php
-									$pdo = Database::connect();
-									if (!empty($_GET['id'])) {
-										$sql = " SELECT r.`id`, COALESCE(r.`regimen_text`, r.`codigo`, r.`articulo`, ''), r.`monto` FROM `facturas_venta_retenciones` r WHERE r.`id_factura_venta` = ".$_GET['id'];
-										foreach ($pdo->query($sql) as $row) {
-									
-											echo '<tr>';
-											echo '<td class="d-none">'. $row[0] . '</td>';
-											echo '<td>'. $row[1] . '</td>';
-											echo '<td>$'. number_format($row[2],2) . '</td>';
-											echo '<td><a href="eliminarRetencionFacturaVenta.php?id='. $row[0] . '&fc='. $_GET['id'] . '&monto='. $row[2] . '"><img src="img/icon_baja.png" width="24" height="25" border="0" alt="Eliminar" title="Eliminar"></a></td>';
-											echo '</tr>';
-										}
-									}
-									
-								   Database::disconnect();
-								  ?>
+								<tbody><?php
+                                    foreach ($retencionesFactura as $row) { ?>
+                                      <tr>
+                                        <td class="d-none"><?=(int)$row['id']?></td>
+                                        <td><?=escaparHtml($row['regimen'])?></td>
+                                        <td>$ <?=number_format((float)$row['monto'], 2, ',', '.')?></td>
+                                        <td>
+                                          <button type="submit" name="id_retencion" value="<?=(int)$row['id']?>" formaction="eliminarRetencionFacturaVenta.php" formmethod="post" formnovalidate class="btn btn-link p-0" title="Eliminar">
+                                            <img src="img/icon_baja.png" width="24" height="25" alt="Eliminar">
+                                          </button>
+                                        </td>
+                                      </tr><?php
+                                    } ?>
 								</tbody>
 							  </table>
 							</div>
 							</div>
 							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Regimenes Facturación(*)</label>
+							<label class="col-sm-3 col-form-label" for="id_regimen">Regímenes de facturación(*)</label>
 							<div class="col-sm-9">
 							<select name="id_regimen" id="id_regimen" class="js-example-basic-single col-sm-12" required="required" autofocus>
 							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-							$sqlZon = "SELECT `id`, `regimen`, `porcentaje`, `anulado` FROM `regimenes_facturacion` WHERE 1";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['id']."'";
-								echo ">".$fila['regimen']."</option>";
-							}
-							Database::disconnect();
-							?>
+                            <?php
+                            foreach ($regimenesDisponibles as $regimen) { ?>
+                              <option value="<?=(int)$regimen['id']?>"><?=escaparHtml($regimen['regimen'])?></option><?php
+                            } ?>
 							</select>
 							</div>
 							</div>
+                            <?php include __DIR__ . '/formularioTratamientoRegimenFactura.php'; ?>
 							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Monto(*)</label>
-							<div class="col-sm-9"><input name="monto" type="monto" step="0.01" class="form-control" required="required">
+							<label class="col-sm-3 col-form-label" for="monto">Monto(*)</label>
+							<div class="col-sm-9"><input id="monto" name="monto" type="number" min="0" step="0.01" class="form-control" required="required">
 							</div>
 							</div>
                         </div>

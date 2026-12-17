@@ -14,6 +14,9 @@ github-deploy-key
 #composer.lock
 /migracion/
 /testingAfip.php
+/revision_casos_facturacion/
+/pruebas_facturacion/
+/tests/
 
 # Datos y resultados sensibles de la migración del ERP
 /migraciones-cambio-sistema/excels/*

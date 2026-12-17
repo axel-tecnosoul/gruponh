@@ -6,6 +6,36 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/FacturacionARCA.php';
+    $pdo = Database::connect();
+    try {
+        $idFactura = $_GET['id'] ?? null;
+        $csrfToken = FacturacionARCA::prepararEdicionFacturaVenta($pdo, $idFactura);
+        $idFactura = (int)$idFactura;
+        $_GET['id'] = (int)$_GET['id'];
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            foreach (['cantidad', 'precio'] as $campoImporte) {
+                $valorImporte = $_POST[$campoImporte] ?? null;
+                if (!is_scalar($valorImporte) || filter_var($valorImporte, FILTER_VALIDATE_FLOAT) === false
+                    || (float)$valorImporte < 0 || ($campoImporte === 'cantidad' && (float)$valorImporte == 0)) {
+                    throw new RuntimeException('La cantidad y el precio del detalle no son validos.');
+                }
+            }
+            if (!is_array($_POST['imputaciones'] ?? [])) {
+                throw new RuntimeException('Las imputaciones no son validas.');
+            }
+            $_POST['imputaciones'] = $_POST['imputaciones'] ?? [];
+            $_POST['fv'] = $idFactura;
+            $_POST['fc'] = $idFactura;
+        }
+    } catch (Throwable $error) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        http_response_code(403);
+        exit(escaparHtml($error->getMessage()));
+    }
+
     
     if (!empty($_POST)) {
         
@@ -15,42 +45,15 @@
 		
 		$subtotal = $_POST['precio']*$_POST['cantidad'];
 		
-		$sql = "INSERT INTO `facturas_venta_detalle`(`id_factura_venta`, `id_concepto_contable`, `cantidad`, `precio`, `subtotal`) VALUES (?,?,?,?,?)";
+		$sql = "INSERT INTO `facturas_venta_detalle`(`id_factura_venta`, `id_concepto_contable`, `cantidad`, `precio`, `subtotal`, `tasa_iva`) VALUES (?,?,?,?,?, (SELECT ti.tasa FROM conceptos_contables cc LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva WHERE cc.id = ?))";
 		$q = $pdo->prepare($sql);		   
-		$q->execute([$_GET['id'],$_POST['id_concepto_contable'],$_POST['cantidad'],$_POST['precio'],$subtotal]);
+		$q->execute([$_GET['id'],$_POST['id_concepto_contable'],$_POST['cantidad'],$_POST['precio'],$subtotal,$_POST['id_concepto_contable']]);
         
 		$idDetalle = $pdo->lastInsertId();
 		
-		$gravado = 0;
-		$noGravado = 0;
-		$otros = 0;
-		$iva = 0;
-		$total = 0;
-		
-		$sql = "SELECT d.cantidad, d.precio, d.subtotal, COALESCE(ti.tasa, 21) AS tasa 
-				FROM facturas_venta_detalle d 
-				INNER JOIN conceptos_contables cc ON cc.id = d.id_concepto_contable 
-				LEFT JOIN tipos_iva ti ON ti.id = cc.id_alicuota_iva 
-				WHERE d.id_factura_venta = " . (int)$_GET['id'];
-		$brutoTotal = 0;
-		$ivaTotal = 0;
-		foreach ($pdo->query($sql) as $row) {
-			$sub = (float)$row['subtotal'];
-			$tasa = (float)$row['tasa'];
-			$brutoTotal += $sub;
-			if ($tasa > 0) {
-				$ivaTotal += round($sub * $tasa / (100 + $tasa), 2);
-			}
-		}
-		$noGravado = round($brutoTotal - $ivaTotal, 2);
-		$gravado = $brutoTotal;
-		$total = $brutoTotal;
-		$iva = $ivaTotal;
-		
-		$sql = "update `facturas_venta` set `subtotal_gravado` = ?, `subtotal_no_gravado` = ?, `otros` = ?, `iva` = ?, `total` = ? where id = ?";
-		$q = $pdo->prepare($sql);		   
-		$q->execute([$gravado, $noGravado, $otros, $iva, $total, $_GET['id']]);
-		
+		FacturacionARCA::recalcularFacturaVenta($pdo, $idFactura);
+		$id = $idFactura;
+
 		foreach ($_POST['imputaciones'] as $item) {
             try {
               $colLeg = $pdo->query("SHOW COLUMNS FROM facturas_venta_detalle_x_certificados_avance LIKE 'cantidad'")->fetch();
@@ -74,6 +77,9 @@
 		$q = $pdo->prepare($sql);
 		$q->execute(array($_SESSION['user']['id']));
 		
+        if ($pdo->inTransaction()) {
+            $pdo->commit();
+        }
         Database::disconnect();
 		if (!empty($_POST['btn2'])) {
 			header("Location: listarFacturasVenta.php");
@@ -127,6 +133,7 @@
                     <h5><?=$ubicacion?></h5>
                   </div>
 				<form class="form theme-form" role="form" method="post" action="nuevoDetalleFacturaVenta.php?id=<?php echo $_GET['id'];?>">
+                    <input type="hidden" name="csrf_token" value="<?=escaparHtml($csrfToken)?>">
                     <div class="card-body">
                       <div class="row">
                         <div class="col">

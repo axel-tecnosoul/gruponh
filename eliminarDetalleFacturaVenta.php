@@ -1,55 +1,34 @@
 <?php
-    require("config.php");
-    if (empty($_SESSION['user'])) {
-        header("Location: index.php");
-        die("Redirecting to index.php");
-    }
-    
-    require 'database.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/FacturacionARCA.php';
 
-    $id = null;
-    if (!empty($_GET['id'])) {
-        $id = $_REQUEST['id'];
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    header('Allow: POST');
+    exit('Metodo no permitido.');
+}
+$pdo = Database::connect();
+$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+try {
+    $idRegistro = $_POST['id'] ?? null;
+    $idFactura = FacturacionARCA::facturaDesdeRegistro($pdo, 'facturas_venta_detalle', $idRegistro);
+    FacturacionARCA::prepararEdicionFacturaVenta($pdo, $idFactura);
+    $consulta = $pdo->prepare('DELETE FROM facturas_venta_detalle_x_certificados_avance WHERE id_factura_venta_detalle = ?');
+    $consulta->execute([$idRegistro]);
+    $consulta = $pdo->prepare('DELETE FROM facturas_venta_detalle WHERE id = ? AND id_factura_venta = ?');
+    $consulta->execute([(int)$idRegistro, $idFactura]);
+    FacturacionARCA::recalcularFacturaVenta($pdo, $idFactura);
+    $consulta = $pdo->prepare("INSERT INTO logs (fecha_hora, id_usuario, detalle_accion, modulo, link) VALUES (NOW(), ?, ?, 'Facturas de Venta', '')");
+    $consulta->execute([$_SESSION['user']['id'], 'Eliminacion de registro de factura de venta #' . $idFactura]);
+    $pdo->commit();
+} catch (Throwable $error) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
     }
-    
-    if (null==$id) {
-        header("Location: listarFacturasVenta.php");
-    }
-    
-    $pdo = Database::connect();
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-	
-	$sql = "delete from facturas_venta_detalle_x_certificados_avance where id_factura_venta_detalle = ? ";
-	$q = $pdo->prepare($sql);
-	$q->execute([$id]);
-    
-    $sql = "delete from `facturas_venta_detalle` WHERE id = ?";
-    $q = $pdo->prepare($sql);
-    $q->execute([$id]);
-	
-	$gravado = 0;
-	$noGravado = 0;
-	$iva = 0;
-	$total = 0;
-	
-	$sql = " SELECT `cantidad`, `precio`, `subtotal` FROM `facturas_venta_detalle` WHERE `id_factura_venta` = ".$_GET['fv'];    
-	foreach ($pdo->query($sql) as $row) {
-		$total += $row[2];
-		$noGravadoParcial = $row[1]*$row[0];
-		$noGravado += $noGravadoParcial;
-		$iva += $noGravado *0.21;
-		$gravado += $noGravado + $iva;
-	}
-	
-	$sql = "update `facturas_venta` set  `subtotal_gravado` = ?, `subtotal_no_gravado` = ?, `iva` = ?, `total` = ? where id = ?";
-	$q = $pdo->prepare($sql);		   
-	$q->execute([$gravado, $noGravado, $iva, $total, $_GET['fc']]);
-	
-	$sql = "INSERT INTO logs(`fecha_hora`, `id_usuario`, `detalle_accion`,`modulo`,link) VALUES (now(),?,'Eliminación de Ítem de Detalle de Factura de Venta','Facturas de Venta','')";
-	$q = $pdo->prepare($sql);
-	$q->execute(array($_SESSION['user']['id']));
-
-        
+    http_response_code(403);
+    exit(escaparHtml($error->getMessage()));
+} finally {
     Database::disconnect();
-        
-    header("Location: listarFacturasVenta.php");
+}
+header('Location: nuevaFacturaVenta.php?id=' . $idFactura, true, 303);
+exit;
