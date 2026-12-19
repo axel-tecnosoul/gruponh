@@ -11,6 +11,22 @@ if ((int)($_SESSION['user']['id_perfil'] ?? 0) !== 1) {
 
 $baseDir = dirname(__DIR__);
 $logDir = $baseDir . DIRECTORY_SEPARATOR . 'logs';
+$reportDir = $baseDir . DIRECTORY_SEPARATOR . 'reportes';
+if (isset($_GET['reporte'])) {
+    $allowedReports = [
+        'mapeos_candidatos.csv' => 'text/csv; charset=utf-8',
+        'simulacion_resultado_final.md' => 'text/markdown; charset=utf-8',
+    ];
+    $reportName = basename((string)$_GET['reporte']);
+    if (!isset($allowedReports[$reportName]) || !is_file($reportDir . DIRECTORY_SEPARATOR . $reportName)) {
+        http_response_code(404);
+        exit('Reporte no encontrado.');
+    }
+    header('Content-Type: ' . $allowedReports[$reportName]);
+    header('X-Content-Type-Options: nosniff');
+    readfile($reportDir . DIRECTORY_SEPARATOR . $reportName);
+    exit;
+}
 if (!is_dir($logDir)) {
     mkdir($logDir, 0775, true);
 }
@@ -92,7 +108,8 @@ if (isset($_GET['estado'])) {
 </head>
 <body>
   <h1>Prevalidación de migración ERP</h1>
-  <p class="note">Esta acción solo lee los Excel y genera un log. No modifica la base de datos.</p>
+  <p class="note">Esta acción lee los Excel y los catálogos destino para generar candidatos y logs. No inserta ni modifica datos en la base.</p>
+  <p>Revisión de mapeos: <a href="?reporte=mapeos_candidatos.csv">CSV de equivalencias candidatas</a> · <a href="?reporte=simulacion_resultado_final.md">simulación de resultado</a></p>
   <?php if ($error !== ''): ?><p class="error"><?=htmlspecialchars($error, ENT_QUOTES, 'UTF-8')?></p><?php endif; ?>
   <form method="post">
     <input type="hidden" name="csrf" value="<?=htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8')?>">

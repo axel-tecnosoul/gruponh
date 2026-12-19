@@ -187,6 +187,7 @@ if (!is_file($autoload)) {
     exit(2);
 }
 require $autoload;
+require_once $projectRoot . DIRECTORY_SEPARATOR . 'database.php';
 
 const CHUNK_SIZE = 2000;
 const REQUIRED_TASK_COLUMNS = [
@@ -710,6 +711,7 @@ function streamInspectCatalogWorkbook(string $path, array $requiredSheets, strin
         }
         $headers = [];
         $ids = [];
+        $items = [];
         $validRows = 0;
         $nullRows = 0;
         $maxRow = 0;
@@ -742,9 +744,10 @@ function streamInspectCatalogWorkbook(string $path, array $requiredSheets, strin
                 continue;
             }
             $ids[$id] = $rowNumber;
+            $items[$id] = $label;
             $validRows++;
         }
-        $result[$sheetName] = ['ids_validos' => $validRows, 'filas_null_o_incompletas' => $nullRows, 'filas_fisicas_con_datos' => $maxRow];
+        $result[$sheetName] = ['ids_validos' => $validRows, 'filas_null_o_incompletas' => $nullRows, 'filas_fisicas_con_datos' => $maxRow, 'items' => $items];
         if ($onProgress !== null) {
             $onProgress(['archivo' => basename($path), 'hoja' => $sheetName, 'fila' => $maxRow, 'total_filas' => $maxRow]);
         }
@@ -841,6 +844,138 @@ function streamInspectTasks(string $path, callable $writeIssue, callable $onProg
     return $summary;
 }
 
+function normalizedCatalogName(string $value): string
+{
+    $value = trim(str_replace("\u{00A0}", ' ', $value));
+    $ascii = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $value);
+    $value = $ascii === false ? $value : $ascii;
+    $value = mb_strtolower($value, 'UTF-8');
+    return preg_replace('/\s+/', ' ', $value) ?? $value;
+}
+
+function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $reportPath): array
+{
+    $targetDefinitions = [
+        'tipos_proyecto' => ['tipos_proyecto', 'tipo'],
+        'estados_proyecto' => ['estados_proyecto', 'estado'],
+        'tipos_tarea' => ['tipos_tarea', 'tipo'],
+        'tipos_estructura' => ['tipos_estructura', 'tipo'],
+        'tipos_montaje' => ['tipos_montaje', 'tipo'],
+        'monedas' => ['monedas', 'moneda'],
+    ];
+    $target = [];
+    foreach ($targetDefinitions as $entity => [$table, $labelColumn]) {
+        $rows = $pdo->query("SELECT `id`, `$labelColumn` AS `etiqueta` FROM `$table` ORDER BY `id`")->fetchAll(PDO::FETCH_ASSOC);
+        $target[$entity] = ['rows' => $rows, 'by_name' => []];
+        foreach ($rows as $row) {
+            $key = normalizedCatalogName((string)$row['etiqueta']);
+            $target[$entity]['by_name'][$key][] = $row;
+        }
+    }
+
+    $mapRows = [];
+    $add = static function (string $entity, string $sourceSheet, string $oldId, string $sourceName, string $targetTable, string $status, string $reason, string $targetId = '', string $targetName = '') use (&$mapRows): void {
+        $mapRows[] = [$entity, $sourceSheet, $oldId, $sourceName, $targetTable, $targetId, $targetName, $status, $reason];
+    };
+
+    $catalogSources = [
+        ['TipoTrabajo.xlsx', 'tipo_proyecto', 'tipos_proyecto'],
+        ['EstadoOperativoTrabajo.xlsx', 'estado_proyecto', 'estados_proyecto'],
+        ['Tipos de Tarea.xlsx', 'tipo_tarea', 'tipos_tarea'],
+    ];
+    foreach ($catalogSources as [$file, $entity, $targetEntity]) {
+        foreach (($catalogSummary[$file] ?? []) as $sheet => $sheetData) {
+            foreach (($sheetData['items'] ?? []) as $oldId => $sourceName) {
+                $key = normalizedCatalogName((string)$sourceName);
+                $matches = $target[$targetEntity]['by_name'][$key] ?? [];
+                if (count($matches) === 1) {
+                    $add($entity, $sheet, (string)$oldId, (string)$sourceName, $targetEntity, 'CANDIDATO', 'Coincidencia exacta normalizada por nombre.', (string)$matches[0]['id'], (string)$matches[0]['etiqueta']);
+                } elseif (count($matches) > 1) {
+                    $ids = implode('|', array_map(static fn($row) => (string)$row['id'], $matches));
+                    $add($entity, $sheet, (string)$oldId, (string)$sourceName, $targetEntity, 'AMBIGUO', 'Elegir explícitamente el ID destino; no se modifican IDs existentes.', $ids, (string)$sourceName);
+                } else {
+                    $add($entity, $sheet, (string)$oldId, (string)$sourceName, $targetEntity, 'ALTA_CATALOGO', 'Agregar si sigue sin existir al ejecutar la migración.', '', (string)$sourceName);
+                }
+            }
+        }
+    }
+
+    foreach (($catalogSummary['TipoEstructura.xlsx'] ?? []) as $sheet => $sheetData) {
+        foreach (($sheetData['items'] ?? []) as $oldId => $sourceName) {
+            if ($sheet === 'NHC') {
+                $targetId = (int)$oldId;
+                $targetRow = null;
+                foreach ($target['tipos_estructura']['rows'] as $candidate) {
+                    if ((int)$candidate['id'] === $targetId) {
+                        $targetRow = $candidate;
+                        break;
+                    }
+                }
+                if ((int)$oldId >= 7 && (int)$oldId <= 9) {
+                    if ($targetRow !== null && normalizedCatalogName((string)$targetRow['etiqueta']) === normalizedCatalogName((string)$sourceName)) {
+                        $status = 'EXISTENTE_ID_FIJO';
+                        $reason = 'Ya existe el mismo código con el ID acordado.';
+                    } elseif ($targetRow !== null) {
+                        $status = 'CONFLICTO_ID';
+                        $reason = 'El ID destino acordado está ocupado por otro valor; no se sobrescribe.';
+                    } else {
+                        $status = 'ALTA_ID_FIJO';
+                        $reason = 'Insertar el código con el ID acordado si el ID y el nombre no están ocupados.';
+                    }
+                } else {
+                    $status = 'CONFIRMADO_DIRECTO';
+                    $reason = 'Conservar el ID de NHC tal como se recibió; la traducción descriptiva queda para corrección posterior.';
+                }
+                $add('tipo_estructura', $sheet, (string)$oldId, (string)$sourceName, 'tipos_estructura', $status, $reason, (string)$targetId, $targetRow ? (string)$targetRow['etiqueta'] : (string)$sourceName);
+                continue;
+            }
+            $matches = $target['tipos_estructura']['by_name'][normalizedCatalogName((string)$sourceName)] ?? [];
+            if (count($matches) === 1) {
+                $add('tipo_estructura', $sheet, (string)$oldId, (string)$sourceName, 'tipos_estructura', 'CANDIDATO', 'Coincidencia por nombre en la hoja NHNET.', (string)$matches[0]['id'], (string)$matches[0]['etiqueta']);
+            } elseif (count($matches) > 1) {
+                $ids = implode('|', array_map(static fn($row) => (string)$row['id'], $matches));
+                $add('tipo_estructura', $sheet, (string)$oldId, (string)$sourceName, 'tipos_estructura', 'AMBIGUO', 'Elegir explícitamente el ID destino.', $ids, (string)$sourceName);
+            } else {
+                $add('tipo_estructura', $sheet, (string)$oldId, (string)$sourceName, 'tipos_estructura', 'ALTA_CATALOGO', 'Agregar el tipo si no existe.', '', (string)$sourceName);
+            }
+        }
+    }
+
+    foreach (($catalogSummary['TipoMontaje.xlsx'] ?? []) as $sheet => $sheetData) {
+        foreach (($sheetData['items'] ?? []) as $oldId => $sourceName) {
+            $matches = $target['tipos_montaje']['by_name'][normalizedCatalogName((string)$sourceName)] ?? [];
+            if (count($matches) === 1) {
+                $add('tipo_montaje', $sheet, (string)$oldId, (string)$sourceName, 'tipos_montaje', 'CANDIDATO', 'Coincidencia por nombre; el ID antiguo queda en el mapa de origen.', (string)$matches[0]['id'], (string)$matches[0]['etiqueta']);
+            } elseif (count($matches) > 1) {
+                $ids = implode('|', array_map(static fn($row) => (string)$row['id'], $matches));
+                $add('tipo_montaje', $sheet, (string)$oldId, (string)$sourceName, 'tipos_montaje', 'AMBIGUO', 'Elegir explícitamente el ID destino.', $ids, (string)$sourceName);
+            } else {
+                $add('tipo_montaje', $sheet, (string)$oldId, (string)$sourceName, 'tipos_montaje', 'ALTA_CATALOGO', 'Agregar el tipo si no existe.', '', (string)$sourceName);
+            }
+        }
+    }
+
+    foreach (['NHC' => 1, 'NHNET' => 2] as $sourceSheet => $companyId) {
+        $companyName = $sourceSheet === 'NHC' ? 'NH Construcciones' : 'NH Net';
+        $add('empresa', $sourceSheet, $sourceSheet, $companyName, 'empresas', 'CONFIRMADO', 'ID de empresa indicado para la hoja.', (string)$companyId, $companyName);
+    }
+    foreach ([1 => 'U$S', 2 => '$'] as $currencyId => $currencyName) {
+        $add('moneda', 'NHC/NHNET', (string)$currencyId, $currencyName, 'monedas', 'DIRECTO', 'Usar el ID del catálogo actual, según la decisión tomada.', (string)$currencyId, $currencyName);
+    }
+
+    $handle = fopen($reportPath, 'wb');
+    if ($handle === false) {
+        throw new RuntimeException('No se pudo crear el CSV de equivalencias.');
+    }
+    fwrite($handle, "\xEF\xBB\xBF");
+    fputcsv($handle, ['entidad', 'hoja_origen', 'id_origen', 'nombre_origen', 'tabla_destino', 'id_destino_candidato', 'nombre_destino', 'estado', 'criterio'], ';');
+    foreach ($mapRows as $row) {
+        fputcsv($handle, $row, ';');
+    }
+    fclose($handle);
+    return ['archivo' => $reportPath, 'filas_mapeo' => count($mapRows), 'ambiguas' => count(array_filter($mapRows, static fn($row) => $row[7] === 'AMBIGUO')), 'altas_catalogo' => count(array_filter($mapRows, static fn($row) => in_array($row[7], ['ALTA_CATALOGO', 'ALTA_ID_FIJO'], true)))];
+}
+
 function cliOptions(array $argv): array
 {
     $mode = null;
@@ -881,8 +1016,13 @@ if (!class_exists(ZipArchive::class)) {
 $baseDir = dirname(__DIR__);
 $excelDir = $baseDir . DIRECTORY_SEPARATOR . 'excels';
 $logDir = $baseDir . DIRECTORY_SEPARATOR . 'logs';
+$reportDir = $baseDir . DIRECTORY_SEPARATOR . 'reportes';
 if (!is_dir($logDir) && !mkdir($logDir, 0775, true) && !is_dir($logDir)) {
     fwrite(STDERR, "No se pudo crear el directorio de logs.\n");
+    exit(2);
+}
+if (!is_dir($reportDir) && !mkdir($reportDir, 0775, true) && !is_dir($reportDir)) {
+    fwrite(STDERR, "No se pudo crear el directorio de reportes.\n");
     exit(2);
 }
 
@@ -956,6 +1096,23 @@ foreach ($catalogSpecs as $filename => [$sheets, $idColumn, $labelColumn]) {
             $writeIssue(['tipo' => 'error_lectura_catalogo', 'archivo' => $filename, 'detalle' => $exception->getMessage()]);
         }
     }
+}
+
+$mappingReportSummary = null;
+try {
+    $targetPdo = Database::connect();
+    $mappingReportSummary = buildCatalogMappingReport(
+        $targetPdo,
+        $catalogSummary,
+        $reportDir . DIRECTORY_SEPARATOR . 'mapeos_candidatos.csv'
+    );
+    Database::disconnect();
+} catch (Throwable $exception) {
+    Database::disconnect();
+    $writeIssue([
+        'tipo' => 'no_se_pudieron_generar_mapeos',
+        'detalle' => 'No se pudo leer el catálogo destino para producir candidatos: ' . $exception->getMessage(),
+    ]);
 }
 
 $logicalSummary = [];
@@ -1165,6 +1322,7 @@ $summary = [
     'archivos_esperados' => $expectedFiles,
     'archivos_faltantes' => $missingFiles,
     'catalogos' => $catalogSummary,
+    'mapeos_candidatos' => $mappingReportSummary,
     'estructura_registros' => $logicalSummary,
     'validacion_tareas' => $taskSummary,
     'incidencias_registradas' => $issueCount,
