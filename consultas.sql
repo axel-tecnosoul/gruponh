@@ -1676,3 +1676,12 @@ DEALLOCATE PREPARE migracion_numero_cae;
 ALTER TABLE proyectos
     MODIFY COLUMN facturado BOOLEAN NULL DEFAULT NULL
     COMMENT 'Campo sin uso identificado. Se utiliza?';
+
+-- Migración ERP: conservar direcciones y nombres históricos completos.
+-- Revisar los formularios, listados y validaciones antes de utilizar estos campos.
+-- Ejecutar manualmente, luego de verificar la definición vigente y contar con respaldo.
+ALTER TABLE sitios
+    MODIFY COLUMN direccion TEXT NOT NULL;
+
+ALTER TABLE proyectos
+    MODIFY COLUMN nombre TEXT NOT NULL;

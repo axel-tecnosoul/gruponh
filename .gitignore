@@ -13,6 +13,7 @@ github-deploy-key
 /node_modules/
 #composer.lock
 /migracion/
+/migracion-erp/
 /testingAfip.php
 /revision_casos_facturacion/
 /pruebas_facturacion/

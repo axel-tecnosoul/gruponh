@@ -30,18 +30,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'valid
 
     $jobId = bin2hex(random_bytes(16));
     $salida = $logDir . DIRECTORY_SEPARATOR . 'consola_' . $jobId . '.txt';
-    $phpCli = dirname(PHP_BINARY) . DIRECTORY_SEPARATOR . 'php.exe';
-    if (!is_file($phpCli)) {
-        $phpCli = PHP_BINARY;
+    $archivoConfiguracionPhp = php_ini_loaded_file();
+    $phpCli = '';
+    if (is_string($archivoConfiguracionPhp)) {
+        $phpCli = dirname($archivoConfiguracionPhp) . DIRECTORY_SEPARATOR . 'php.exe';
     }
     $script = __DIR__ . DIRECTORY_SEPARATOR . 'migrar_erp.php';
     $quote = static fn(string $value): string => '"' . str_replace('"', '\\"', $value) . '"';
     $command = 'cmd /c start "" /B ' . $quote($phpCli)
-        . ' -d extension=zip ' . $quote($script) . ' --validar --job=' . $jobId
+        . ' ' . $quote($script) . ' --validar --job=' . $jobId
         . ' > ' . $quote($salida) . ' 2>&1';
 
     try {
-        pclose(popen($command, 'r'));
+        if ($phpCli === '' || !is_file($phpCli)) {
+            throw new RuntimeException('No se encontró php.exe junto al archivo php.ini de la instalación.');
+        }
+        $proceso = popen($command, 'r');
+        if ($proceso === false) {
+            throw new RuntimeException('No se pudo abrir el proceso de validación.');
+        }
+        $resultado = pclose($proceso);
+        if ($resultado !== 0) {
+            throw new RuntimeException('El comando de inicio terminó con código ' . $resultado . '.');
+        }
         $_SESSION['migracion_erp_job'] = $jobId;
     } catch (Throwable $e) {
         $error = 'No se pudo iniciar el proceso de validación: ' . $e->getMessage();
