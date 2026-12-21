@@ -1,0 +1,76 @@
+entidad;hoja_origen;id_origen;nombre_origen;tabla_destino;id_destino_candidato;nombre_destino;estado;criterio
+empresa;NHC;NHC;NH Construcciones;empresas;1;NH Construcciones;CONFIRMADO;hoja_origen
+empresa;NHNET;NHNET;NH Net;empresas;2;NH Net;CONFIRMADO;hoja_origen
+moneda;NHC;1;U$S;monedas;1;U$S;CONFIRMADO;usar_catalogo_actual
+moneda;NHNET;1;U$S;monedas;1;U$S;CONFIRMADO;usar_catalogo_actual
+moneda;NHC;2;$;monedas;2;$;CONFIRMADO;usar_catalogo_actual
+moneda;NHNET;2;$;monedas;2;$;CONFIRMADO;usar_catalogo_actual
+tipo_proyecto;NHC;1;Auditoria;tipos_proyecto;1;Auditoria;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHC;2;Ingenieria;tipos_proyecto;2;Ingenieria;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHC;3;Fabricacion;tipos_proyecto;3;Fabricacion;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHC;4;Obra;tipos_proyecto;4;Obra;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHC;5;Ingenieria y Fabricacion;tipos_proyecto;5;Ingenieria y Fabricacion;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHC;6;Ingenieria y Obra;tipos_proyecto;6;Ingenieria y Obra;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHC;7;Ingenieria, Fabricacion y Obra;tipos_proyecto;7;Ingenieria, Fabricacion y Obra;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHC;8;Fabricacion y Obra;tipos_proyecto;8;Fabricacion y Obra;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHC;9;Gestiones;tipos_proyecto;9;Gestiones;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHNET;3;Fabricacion;tipos_proyecto;3;Fabricacion;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHNET;5;Ingenieria y Fabricacion;tipos_proyecto;5;Ingenieria y Fabricacion;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHNET;7;Ingenieria, Fabricacion y Obra;tipos_proyecto;7;Ingenieria, Fabricacion y Obra;CONFIRMADO;coincidencia_de_nombre
+tipo_proyecto;NHNET;8;Fabricacion y Obra;tipos_proyecto;8;Fabricacion y Obra;CONFIRMADO;coincidencia_de_nombre
+estado_proyecto;NHC-NHNET;1;En curso;estados_proyecto;2;En Curso;CONFIRMADO;coincidencia_de_significado
+estado_proyecto;NHC-NHNET;2;Suspendido;estados_proyecto;5;Suspendido;CONFIRMADO;coincidencia_de_nombre
+estado_proyecto;NHC-NHNET;3;Cancelado;estados_proyecto;6;Cancelado;CONFIRMADO;coincidencia_de_nombre
+estado_proyecto;NHC-NHNET;4;Terminado;estados_proyecto;4;Terminado;CONFIRMADO;coincidencia_de_nombre
+estado_proyecto;NHC-NHNET;5;Adjudicado;estados_proyecto;1;Adjudicado;CONFIRMADO;coincidencia_de_nombre
+estado_proyecto;NHC-NHNET;6;Ejecutado;estados_proyecto;3;Ejecutado;CONFIRMADO;coincidencia_de_nombre
+estado_proyecto;NHC-NHNET;7;En certificación;estados_proyecto;;En certificación;ALTA_CATALOGO;no_existe_en_destino
+estado_proyecto;NHC-NHNET;8;En Stock;estados_proyecto;;En Stock;ALTA_CATALOGO;no_existe_en_destino
+tipo_tarea;NHC;1;Relevamiento/Inspeccion;tipos_tarea;10;Relevamiento/Inspeccion;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;2;Calculo;tipos_tarea;11;Calculo;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;3;Planos y LC;tipos_tarea;12;Planos y LC;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;4;Fabricación;tipos_tarea;13;Fabricación;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;5;Obra Civil;tipos_tarea;14;Obra Civil;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;6;Montaje;tipos_tarea;15;Montaje;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;7;Informe;tipos_tarea;16;Informe;CONFIRMADO;destino_elegido_por_usuario
+tipo_tarea;NHC;8;Certificación;tipos_tarea;17;Certificación;CONFIRMADO;destino_elegido_por_usuario
+tipo_tarea;NHC;9;Instalación;tipos_tarea;18;Instalación;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;10;Integración;tipos_tarea;19;Integración;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;11;Gestión;tipos_tarea;20;Gestión;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;12;Mantenimiento;tipos_tarea;21;Mantenimiento;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;13;Despacho;tipos_tarea;22;Despacho;CONFIRMADO;destino_elegido_por_usuario
+tipo_tarea;NHC;14;Packing List;tipos_tarea;24;Packing List;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;15;Computos;tipos_tarea;5;Computos;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;16;Ejec. Lista Corte;tipos_tarea;1;Ejec. Lista Corte;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;17;Trat. Superficial;tipos_tarea;2;Trat. Superficial;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHC;18;Compras;tipos_tarea;4;Compras;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHNET;1;Ejec. Lista Corte;tipos_tarea;1;Ejec. Lista Corte;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHNET;2;Trat. Superficial;tipos_tarea;2;Trat. Superficial;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHNET;3;Ingenieria;tipos_tarea;3;Ingenieria;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHNET;4;Compras;tipos_tarea;4;Compras;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHNET;6;Computos;tipos_tarea;5;Computos;CONFIRMADO;coincidencia_de_nombre
+tipo_tarea;NHNET;7;Informe;tipos_tarea;6;Informe;CONFIRMADO;destino_elegido_por_usuario
+tipo_tarea;NHNET;8;Certificación;tipos_tarea;7;Certificación;CONFIRMADO;destino_elegido_por_usuario
+tipo_tarea;NHNET;13;Despacho;tipos_tarea;8;Despacho;CONFIRMADO;destino_elegido_por_usuario
+tipo_tarea;NHNET;14;Fabricacion Externa;tipos_tarea;9;Fabricacion Externa;CONFIRMADO;coincidencia_de_nombre
+tipo_estructura;NHC;1;M;tipos_estructura;1;Mastil;CONFIRMADO;pasar_id_como_viene_segun_indicacion
+tipo_estructura;NHC;2;TAS;tipos_estructura;2;Torre;CONFIRMADO;pasar_id_como_viene_segun_indicacion
+tipo_estructura;NHC;3;MP;tipos_estructura;3;Monoposte;CONFIRMADO;pasar_id_como_viene_segun_indicacion
+tipo_estructura;NHC;4;P;tipos_estructura;4;Pedestal;CONFIRMADO;pasar_id_como_viene_segun_indicacion
+tipo_estructura;NHC;5;FS;tipos_estructura;5;Fast-site;CONFIRMADO;pasar_id_como_viene_segun_indicacion
+tipo_estructura;NHC;6;TT;tipos_estructura;6;Torre Tanque;CONFIRMADO;pasar_id_como_viene_segun_indicacion
+tipo_estructura;NHC;7;FSC;tipos_estructura;7;FSC;ALTA_CATALOGO;id_fijo_indicado
+tipo_estructura;NHC;8;MPL;tipos_estructura;8;MPL;ALTA_CATALOGO;id_fijo_indicado
+tipo_estructura;NHC;9;RMNH;tipos_estructura;9;RMNH;ALTA_CATALOGO;id_fijo_indicado
+tipo_estructura;NHNET;1;Mastil;tipos_estructura;1;Mastil;CONFIRMADO;coincidencia_de_nombre
+tipo_estructura;NHNET;2;Torre;tipos_estructura;2;Torre;CONFIRMADO;coincidencia_de_nombre
+tipo_estructura;NHNET;3;Monoposte;tipos_estructura;3;Monoposte;CONFIRMADO;coincidencia_de_nombre
+tipo_estructura;NHNET;4;Pedestal;tipos_estructura;4;Pedestal;CONFIRMADO;coincidencia_de_nombre
+tipo_estructura;NHNET;5;Fast-site;tipos_estructura;5;Fast-site;CONFIRMADO;coincidencia_de_nombre
+tipo_estructura;NHNET;6;Torre Tanque;tipos_estructura;6;Torre Tanque;CONFIRMADO;coincidencia_de_nombre
+tipo_montaje;NHC;1;Chapa;tipos_montaje;1;Chapa;CONFIRMADO;coincidencia_de_nombre
+tipo_montaje;NHC;2;Ángulo;tipos_montaje;2;Angulo;CONFIRMADO;coincidencia_de_nombre
+tipo_montaje;NHC;3;Caño;tipos_montaje;;Caño;ALTA_CATALOGO;id_autogenerado
+tipo_montaje;NHC;4;Macizo;tipos_montaje;;Macizo;ALTA_CATALOGO;id_autogenerado
+tipo_montaje;NHNET;1;Chapa;tipos_montaje;1;Chapa;CONFIRMADO;coincidencia_de_nombre
+tipo_montaje;NHNET;2;Ángulo;tipos_montaje;2;Angulo;CONFIRMADO;coincidencia_de_nombre

@@ -853,9 +853,41 @@ function normalizedCatalogName(string $value): string
     return preg_replace('/\s+/', ' ', $value) ?? $value;
 }
 
-function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $reportPath): array
+function loadApprovedMappings(string $path): array
+{
+    if (!is_file($path)) {
+        return [];
+    }
+    $handle = fopen($path, 'rb');
+    if ($handle === false) {
+        return [];
+    }
+    $headers = fgetcsv($handle, 0, ';');
+    if (!$headers) {
+        fclose($handle);
+        return [];
+    }
+    $headers[0] = preg_replace('/^\xEF\xBB\xBF/', '', (string)$headers[0]) ?? (string)$headers[0];
+    $mappings = [];
+    while (($values = fgetcsv($handle, 0, ';')) !== false) {
+        if (count($values) !== count($headers)) {
+            continue;
+        }
+        $row = array_combine($headers, $values);
+        if (!$row) {
+            continue;
+        }
+        $key = implode('|', [(string)$row['entidad'], (string)$row['hoja_origen'], (string)$row['id_origen']]);
+        $mappings[$key] = $row;
+    }
+    fclose($handle);
+    return $mappings;
+}
+
+function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $reportPath, string $approvedPath): array
 {
     $targetDefinitions = [
+        'empresas' => ['empresas', 'empresa'],
         'tipos_proyecto' => ['tipos_proyecto', 'tipo'],
         'estados_proyecto' => ['estados_proyecto', 'estado'],
         'tipos_tarea' => ['tipos_tarea', 'tipo'],
@@ -874,7 +906,75 @@ function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $repo
     }
 
     $mapRows = [];
-    $add = static function (string $entity, string $sourceSheet, string $oldId, string $sourceName, string $targetTable, string $status, string $reason, string $targetId = '', string $targetName = '') use (&$mapRows): void {
+    $approvedMappings = loadApprovedMappings($approvedPath);
+    $add = static function (string $entity, string $sourceSheet, string $oldId, string $sourceName, string $targetTable, string $status, string $reason, string $targetId = '', string $targetName = '') use (&$mapRows, $approvedMappings, $target): void {
+        $key = implode('|', [$entity, $sourceSheet, $oldId]);
+        $approved = $approvedMappings[$key] ?? null;
+        if (is_array($approved)) {
+            $approvedStatus = strtoupper(trim((string)($approved['estado'] ?? '')));
+            $approvedId = trim((string)($approved['id_destino_candidato'] ?? ''));
+            $approvedName = trim((string)($approved['nombre_destino'] ?? ''));
+            if ($approvedStatus === 'CONFIRMADO' && $approvedId !== '') {
+                $definition = $target[$targetTable] ?? null;
+                $matchFound = false;
+                if ($definition !== null) {
+                    foreach ($definition['rows'] as $candidate) {
+                        if ((string)$candidate['id'] === $approvedId
+                            && ($approvedName === '' || normalizedCatalogName((string)$candidate['etiqueta']) === normalizedCatalogName($approvedName))) {
+                            $matchFound = true;
+                            $targetName = (string)$candidate['etiqueta'];
+                            break;
+                        }
+                    }
+                } else {
+                    $matchFound = true;
+                }
+                if ($matchFound) {
+                    $targetId = $approvedId;
+                    $status = 'CONFIRMADO';
+                    $reason = 'Mapeo confirmado por el usuario; se respeta el ID seleccionado.';
+                } else {
+                    $status = 'CONFLICTO_MAPEO';
+                    $reason = 'El ID destino aprobado no existe o su nombre no coincide en el catálogo actual.';
+                    $targetId = $approvedId;
+                    $targetName = $approvedName;
+                }
+            } elseif ($approvedStatus === 'ALTA_CATALOGO') {
+                $targetName = $approvedName !== '' ? $approvedName : $sourceName;
+                $definition = $target[$targetTable] ?? null;
+                $matches = $definition['by_name'][normalizedCatalogName($targetName)] ?? [];
+                if (count($matches) === 1) {
+                    $targetId = (string)$matches[0]['id'];
+                    $targetName = (string)$matches[0]['etiqueta'];
+                    $status = 'YA_EXISTE';
+                    $reason = 'El catálogo ya contiene este nombre; se reutiliza el ID existente.';
+                } elseif (count($matches) > 1) {
+                    $targetId = implode('|', array_map(static fn($row) => (string)$row['id'], $matches));
+                    $status = 'AMBIGUO';
+                    $reason = 'El nombre de alta ya existe con varios IDs; requiere selección.';
+                } elseif ($approvedId !== '' && $definition !== null) {
+                    $occupied = null;
+                    foreach ($definition['rows'] as $candidate) {
+                        if ((string)$candidate['id'] === $approvedId) {
+                            $occupied = $candidate;
+                            break;
+                        }
+                    }
+                    if ($occupied !== null && normalizedCatalogName((string)$occupied['etiqueta']) !== normalizedCatalogName($targetName)) {
+                        $status = 'CONFLICTO_ID';
+                        $reason = 'El ID fijo está ocupado por otro nombre; no se sobrescribe.';
+                        $targetId = $approvedId;
+                    } else {
+                        $status = 'ALTA_ID_FIJO';
+                        $reason = 'Insertar el nombre con el ID aprobado si todavía no existe.';
+                        $targetId = $approvedId;
+                    }
+                } else {
+                    $status = 'ALTA_CATALOGO';
+                    $reason = 'Alta de catálogo solicitada; el ID destino lo asigna la base al insertar.';
+                }
+            }
+        }
         $mapRows[] = [$entity, $sourceSheet, $oldId, $sourceName, $targetTable, $targetId, $targetName, $status, $reason];
     };
 
@@ -993,8 +1093,8 @@ function cliOptions(array $argv): array
             exit(2);
         }
     }
-    if ($mode === null || ($jobId !== null && $mode !== 'validar')) {
-        fwrite(STDERR, "Uso: php migrar_erp.php --validar [--job=<token>]\n");
+    if ($mode === null) {
+        fwrite(STDERR, "Uso: php migrar_erp.php --validar|--probar|--confirmar [--job=<token>]\n");
         exit(2);
     }
     return [$mode, $jobId];
@@ -1003,10 +1103,6 @@ function cliOptions(array $argv): array
 $options = cliOptions($argv);
 $mode = $options[0];
 $jobId = $options[1];
-if ($mode !== 'validar') {
-    fwrite(STDERR, "Esta versión solo ejecuta prevalidación; no habilita todavía --probar ni --confirmar y no escribe en la base.\n");
-    exit(3);
-}
 
 if (!class_exists(ZipArchive::class)) {
     fwrite(STDERR, "Falta la extensión PHP zip (ZipArchive), requerida para leer XLSX. En esta instalación puede probar con: php -d extension=zip migrar_erp.php --validar\n");
@@ -1104,7 +1200,8 @@ try {
     $mappingReportSummary = buildCatalogMappingReport(
         $targetPdo,
         $catalogSummary,
-        $reportDir . DIRECTORY_SEPARATOR . 'mapeos_candidatos.csv'
+        $reportDir . DIRECTORY_SEPARATOR . 'mapeos_candidatos.csv',
+        __DIR__ . DIRECTORY_SEPARATOR . 'mapeos_candidatos.csv'
     );
     Database::disconnect();
 } catch (Throwable $exception) {
@@ -1315,22 +1412,45 @@ if (false && is_file($taskFile)) {
     }
 }
 
+$importSummary = null;
+if (in_array($mode, ['probar', 'confirmar'], true)) {
+    if ($issueCount > 0 || $missingFiles !== [] || $fatalErrors !== []) {
+        $writeIssue([
+            'tipo' => 'importacion_bloqueada',
+            'detalle' => 'La prevalidación detectó incidencias; no se inició la escritura. Revise el log.',
+        ]);
+    } else {
+        try {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'migracion_erp_import.php';
+            $pdo = Database::connect();
+            $importSummary = erpRunImport($pdo, $mode, $excelDir, __DIR__, $runId, $writeIssue, $writeProgress);
+            Database::disconnect();
+        } catch (Throwable $exception) {
+            if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) $pdo->rollBack();
+            Database::disconnect();
+            $fatalErrors[] = $exception->getMessage();
+            $writeIssue(['tipo' => 'error_fatal_importacion', 'detalle' => $exception->getMessage()]);
+        }
+    }
+}
+
 fclose($issuesHandle);
 $summary = [
     'ejecucion' => $runId,
-    'modo' => 'validar_sin_escrituras',
+    'modo' => $mode,
     'archivos_esperados' => $expectedFiles,
     'archivos_faltantes' => $missingFiles,
     'catalogos' => $catalogSummary,
     'mapeos_candidatos' => $mappingReportSummary,
     'estructura_registros' => $logicalSummary,
     'validacion_tareas' => $taskSummary,
+    'resultado_importacion' => $importSummary,
     'incidencias_registradas' => $issueCount,
     'errores_fatales' => $fatalErrors,
     'duracion_segundos' => round(microtime(true) - $startedAt, 2),
     'memoria_pico_mb' => round(memory_get_peak_usage(true) / 1024 / 1024, 2),
     'log_detallado' => $issuesPath,
-    'escrituras_en_bd' => false,
+    'escrituras_en_bd' => (($importSummary['estado'] ?? '') === 'confirmada'),
 ];
 file_put_contents($summaryPath, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL);
 $writeProgress([
@@ -1341,10 +1461,13 @@ $writeProgress([
     'incidencias' => $issueCount,
 ]);
 
-echo 'Validación de archivos terminada; no se modificó la base de datos.' . PHP_EOL;
+echo $mode === 'validar'
+    ? 'Validación de archivos terminada; no se modificó la base de datos.' . PHP_EOL
+    : 'Proceso de migración terminado en modo ' . $mode . '.' . PHP_EOL;
 echo 'Estructura lógica: ' . json_encode($logicalSummary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . PHP_EOL;
 echo 'Catálogos: ' . json_encode($catalogSummary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . PHP_EOL;
 echo 'Tareas: ' . json_encode($taskSummary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+if ($importSummary !== null) echo 'Importación: ' . json_encode($importSummary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . PHP_EOL;
 echo 'Archivos de origen faltantes: ' . count($missingFiles) . PHP_EOL;
 echo 'Incidencias registradas: ' . $issueCount . PHP_EOL;
 echo 'Duración: ' . $summary['duracion_segundos'] . ' s; memoria pico: ' . $summary['memoria_pico_mb'] . ' MB' . PHP_EOL;

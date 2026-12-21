@@ -14,17 +14,18 @@ $logDir = $baseDir . DIRECTORY_SEPARATOR . 'logs';
 $reportDir = $baseDir . DIRECTORY_SEPARATOR . 'reportes';
 if (isset($_GET['reporte'])) {
     $allowedReports = [
-        'mapeos_candidatos.csv' => 'text/csv; charset=utf-8',
-        'simulacion_resultado_final.md' => 'text/markdown; charset=utf-8',
+        'mapeos_aprobados.csv' => [__DIR__ . DIRECTORY_SEPARATOR . 'mapeos_candidatos.csv', 'text/csv; charset=utf-8'],
+        'mapeos_candidatos.csv' => [$reportDir . DIRECTORY_SEPARATOR . 'mapeos_candidatos.csv', 'text/csv; charset=utf-8'],
+        'simulacion_resultado_final.md' => [$reportDir . DIRECTORY_SEPARATOR . 'simulacion_resultado_final.md', 'text/markdown; charset=utf-8'],
     ];
     $reportName = basename((string)$_GET['reporte']);
-    if (!isset($allowedReports[$reportName]) || !is_file($reportDir . DIRECTORY_SEPARATOR . $reportName)) {
+    if (!isset($allowedReports[$reportName]) || !is_file($allowedReports[$reportName][0])) {
         http_response_code(404);
         exit('Reporte no encontrado.');
     }
-    header('Content-Type: ' . $allowedReports[$reportName]);
+    header('Content-Type: ' . $allowedReports[$reportName][1]);
     header('X-Content-Type-Options: nosniff');
-    readfile($reportDir . DIRECTORY_SEPARATOR . $reportName);
+    readfile($allowedReports[$reportName][0]);
     exit;
 }
 if (!is_dir($logDir)) {
@@ -38,13 +39,14 @@ $csrf = $_SESSION['csrf_migracion_erp'];
 $error = '';
 $jobId = '';
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'validar') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array(($_POST['accion'] ?? ''), ['validar', 'probar', 'confirmar'], true)) {
     if (!hash_equals($csrf, (string)($_POST['csrf'] ?? ''))) {
         http_response_code(403);
         exit('Token CSRF inválido.');
     }
 
     $jobId = bin2hex(random_bytes(16));
+    $mode = (string)$_POST['accion'];
     $salida = $logDir . DIRECTORY_SEPARATOR . 'consola_' . $jobId . '.txt';
     $phpCli = dirname(PHP_BINARY) . DIRECTORY_SEPARATOR . 'php.exe';
     if (!is_file($phpCli)) {
@@ -53,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'valid
     $script = __DIR__ . DIRECTORY_SEPARATOR . 'migrar_erp.php';
     $quote = static fn(string $value): string => '"' . str_replace('"', '\\"', $value) . '"';
     $command = 'cmd /c start "" /B ' . $quote($phpCli)
-        . ' -d extension=zip ' . $quote($script) . ' --validar --job=' . $jobId
+        . ' -d extension=zip ' . $quote($script) . ' --' . $mode . ' --job=' . $jobId
         . ' > ' . $quote($salida) . ' 2>&1';
 
     try {
@@ -88,7 +90,7 @@ if (isset($_GET['estado'])) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Prevalidación ERP</title>
+  <title>Migración ERP</title>
   <style>
     body{font:16px system-ui,sans-serif;max-width:980px;margin:2rem auto;padding:0 1rem;color:#222}
     button{padding:.65rem 1rem;cursor:pointer} pre{white-space:pre-wrap;background:#f4f4f4;padding:1rem;min-height:8rem}
@@ -96,14 +98,26 @@ if (isset($_GET['estado'])) {
   </style>
 </head>
 <body>
-  <h1>Prevalidación de migración ERP</h1>
-  <p class="note">Esta acción lee los Excel y los catálogos destino para generar candidatos y logs. No inserta ni modifica datos en la base.</p>
-  <p>Revisión de mapeos: <a href="?reporte=mapeos_candidatos.csv">CSV de equivalencias candidatas</a> · <a href="?reporte=simulacion_resultado_final.md">simulación de resultado</a></p>
+  <h1>Migración ERP</h1>
+  <p class="note">Validar no escribe. Probar abre una transacción y termina con ROLLBACK. Confirmar escribe y requiere haber revisado previamente el mapeo y el resumen.</p>
+  <p>Revisión de mapeos: <a href="?reporte=mapeos_aprobados.csv">CSV aprobado</a> · <a href="?reporte=mapeos_candidatos.csv">candidatos calculados para esta base</a> · <a href="?reporte=simulacion_resultado_final.md">simulación de resultado</a></p>
   <?php if ($error !== ''): ?><p class="error"><?=htmlspecialchars($error, ENT_QUOTES, 'UTF-8')?></p><?php endif; ?>
-  <form method="post">
+  <form method="post" onsubmit="return validarAccion(event)">
     <input type="hidden" name="csrf" value="<?=htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8')?>">
-    <button type="submit" name="accion" value="validar">Validar archivos</button>
+    <button type="submit" name="accion" value="validar">Validar</button>
+    <button type="submit" name="accion" value="probar">Probar con rollback</button>
+    <button type="submit" name="accion" value="confirmar">Confirmar migración</button>
   </form>
+  <script>
+    function validarAccion(event) {
+      const accion = event.submitter?.value;
+      if (accion === 'confirmar' && !confirm('¿Confirmás la migración real? Esta acción guardará datos en la base.')) {
+        event.preventDefault();
+        return false;
+      }
+      return true;
+    }
+  </script>
   <?php if ($jobId !== ''): ?>
     <h2>Resultado</h2>
     <pre id="salida">Iniciando validación…</pre>
@@ -116,7 +130,7 @@ if (isset($_GET['estado'])) {
         const progress = result.progreso || {};
         const progressText = progress.archivo
           ? `${progress.etapa || 'Procesando'} — ${progress.archivo} / ${progress.hoja || ''} (${progress.fila || 0}/${progress.total_filas || 0})\n`
-          : '';
+          : (progress.etapa ? `${progress.etapa}${progress.registros ? ` — ${progress.registros} registros` : ''}\n` : '');
         output.textContent = (progressText + (result.salida || 'Procesando…')).slice(-16000);
         if (!result.finalizado) setTimeout(consultar, 1500);
       }

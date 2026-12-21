@@ -35,7 +35,7 @@ if (!empty($_POST)) {
   if(isset($_POST["btn1"])){
     //modificamos el presupuesto
 	
-    $sql = "select nro, adjudicado,fecha_hora_alta FROM `presupuestos` where id = ?";
+    $sql = "select nro, adjudicado,fecha_hora_alta,cliente_origen FROM `presupuestos` where id = ?";
     $q = $pdo->prepare($sql);
     $q->execute([$id]);
     $dataC = $q->fetch(PDO::FETCH_ASSOC);
@@ -69,7 +69,7 @@ if (!empty($_POST)) {
 	  $nro_revision=$_POST["revision"];
     $nuevo_nro_revision=$nro_revision+1;
 	
-    $sql = "SELECT nro, adjudicado,fecha_hora_alta FROM `presupuestos` where id = ?";
+    $sql = "SELECT nro, adjudicado,fecha_hora_alta,cliente_origen FROM `presupuestos` where id = ?";
     $q = $pdo->prepare($sql);
     $q->execute([$id]);
     $dataC = $q->fetch(PDO::FETCH_ASSOC);
@@ -78,9 +78,9 @@ if (!empty($_POST)) {
     $adjudicado = $dataC['adjudicado'];
     $fecha_hora_alta = $dataC['fecha_hora_alta'];
 
-    $sql = "INSERT INTO `presupuestos` (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `comentarios_revision`, `fecha_hora_revision`) values (?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,now())";
+    $sql = "INSERT INTO `presupuestos` (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `comentarios_revision`, `fecha_hora_revision`, `cliente_origen`) values (?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,now(),?)";
     $q = $pdo->prepare($sql);
-    $q->execute([$nro,$_POST['id_empresa'],$nuevo_nro_revision,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$fecha_hora_alta,$_POST['comentarios_revision']]);
+    $q->execute([$nro,$_POST['id_empresa'],$nuevo_nro_revision,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$fecha_hora_alta,$_POST['comentarios_revision'],$dataC['cliente_origen'] ?? null]);
     
     $idNuevoPresupuesto = $pdo->lastInsertId();
     

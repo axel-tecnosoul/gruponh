@@ -58,6 +58,12 @@ if (!empty($_POST)) {
   $formaPago = trim((string) ($_POST['forma_pago'] ?? ''));
   $plazoEntregaDias = (isset($_POST['plazo_entrega_dias']) && $_POST['plazo_entrega_dias'] !== '') ? (int) $_POST['plazo_entrega_dias'] : null;
   $validezOfertaDias = (isset($_POST['validez_oferta_dias']) && $_POST['validez_oferta_dias'] !== '') ? (int) $_POST['validez_oferta_dias'] : null;
+  $clienteOrigen = trim((string)($_POST['cliente_origen'] ?? ''));
+  if ($isCreate && $sourceId !== null && $clienteOrigen === '') {
+    $qClienteOrigen = $pdo->prepare('SELECT cliente_origen FROM presupuestos WHERE id = ?');
+    $qClienteOrigen->execute([$sourceId]);
+    $clienteOrigen = trim((string)($qClienteOrigen->fetchColumn() ?? ''));
+  }
 
   if($modoDebug==1){
     $pdo->beginTransaction();
@@ -78,9 +84,9 @@ if (!empty($_POST)) {
       $_POST['id_cuenta'] = $idNuevaCuenta;
     }
 
-    $sql = "INSERT INTO presupuestos (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`) VALUES (0,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,now())";
+    $sql = "INSERT INTO presupuestos (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `cliente_origen`) VALUES (0,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,now(),?)";
     $q = $pdo->prepare($sql);
-    $q->execute([$_POST['id_empresa'],$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio']]);
+    $q->execute([$_POST['id_empresa'],$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$clienteOrigen !== '' ? $clienteOrigen : null]);
 
     $id = (int) $pdo->lastInsertId();
     $pdo->prepare("UPDATE presupuestos SET `nro` = ? WHERE id = ?")->execute([$id, $id]);
@@ -134,7 +140,7 @@ if (!empty($_POST)) {
 	$nro_revision=$_POST["revision"];
     $nuevo_nro_revision=$nro_revision+1;
 	
-	$sql = "select nro, adjudicado, fecha_hora_alta, certificacion, forma_pago, plazo_entrega_dias, validez_oferta_dias FROM `presupuestos` where id = ?";
+	$sql = "select nro, adjudicado, fecha_hora_alta, certificacion, forma_pago, plazo_entrega_dias, validez_oferta_dias, cliente_origen FROM `presupuestos` where id = ?";
 	$q = $pdo->prepare($sql);
 	$q->execute([$id]);
 	$dataC = $q->fetch(PDO::FETCH_ASSOC);
@@ -155,10 +161,13 @@ if (!empty($_POST)) {
 	if (!array_key_exists('validez_oferta_dias', $_POST)) {
 		$validezOfertaDias = ($dataC['validez_oferta_dias'] === null) ? null : (int) $dataC['validez_oferta_dias'];
 	}
+	if ($clienteOrigen === '') {
+		$clienteOrigen = trim((string)($dataC['cliente_origen'] ?? ''));
+	}
 
-	$sql = "insert into `presupuestos` (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `comentarios_revision`, `fecha_hora_revision`) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,now())";
+	$sql = "insert into `presupuestos` (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `comentarios_revision`, `fecha_hora_revision`, `cliente_origen`) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,now(),?)";
 	$q = $pdo->prepare($sql);
-	$q->execute([$nro,$_POST['id_empresa'],$nuevo_nro_revision,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$fecha_hora_alta,$_POST['comentarios_revision']]);
+	$q->execute([$nro,$_POST['id_empresa'],$nuevo_nro_revision,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$fecha_hora_alta,$_POST['comentarios_revision'],$clienteOrigen !== '' ? $clienteOrigen : null]);
 	
 	$idNuevoPresupuesto = $pdo->lastInsertId();
 	

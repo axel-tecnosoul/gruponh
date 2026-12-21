@@ -1389,7 +1389,8 @@ WHERE TRIM(u.`usuario`) = 'Desconocido';
 
 -- Conservar los valores de origen que no tienen columna funcional equivalente.
 ALTER TABLE `presupuestos`
-    ADD COLUMN `emisor_origen` TEXT NULL AFTER `id_usuario`;
+    ADD COLUMN `emisor_origen` TEXT NULL AFTER `id_usuario`,
+    ADD COLUMN `cliente_origen` TEXT NULL AFTER `emisor_origen`;
 
 ALTER TABLE `sitios`
     ADD COLUMN `directorio` TEXT NULL AFTER `observaciones`,
@@ -1414,20 +1415,33 @@ ALTER TABLE `tareas`
 -- Un valor ausente del ERP se guardará como NULL. Las claves foráneas se
 -- conservarán; el importador suspende su comprobación solo en su conexión.
 ALTER TABLE `presupuestos`
+    MODIFY COLUMN `fecha` DATE NULL,
     MODIFY COLUMN `id_cuenta` INT NULL,
+    MODIFY COLUMN `solicitante` VARCHAR(199) NULL,
+    MODIFY COLUMN `referencia` VARCHAR(299) NULL,
+    MODIFY COLUMN `descripcion` TEXT NULL,
     MODIFY COLUMN `id_moneda` INT NULL,
+    MODIFY COLUMN `monto` DOUBLE NULL,
+    MODIFY COLUMN `adjudicado` TINYINT NULL,
+    MODIFY COLUMN `observaciones` TEXT NULL,
+    MODIFY COLUMN `es_marco` TINYINT NULL,
     MODIFY COLUMN `id_linea_negocio` INT NULL;
 
 ALTER TABLE `sitios`
+    MODIFY COLUMN `observaciones` TEXT NULL,
     MODIFY COLUMN `id_cuenta_duenio` INT NULL,
     MODIFY COLUMN `id_pais` INT NULL,
     MODIFY COLUMN `id_provincia` INT NULL,
     MODIFY COLUMN `id_localidad` INT NULL;
 
 ALTER TABLE `proyectos`
+    MODIFY COLUMN `descripcion` TEXT NULL,
+    MODIFY COLUMN `fecha_pedido` DATE NULL,
     MODIFY COLUMN `id_cliente` INT NULL,
     MODIFY COLUMN `id_gerente` INT NULL,
     MODIFY COLUMN `id_usuario` INT NULL,
+    MODIFY COLUMN `solicitante` VARCHAR(199) NULL,
+    MODIFY COLUMN `informacion_entrada` TEXT NULL,
     MODIFY COLUMN `facturado` BOOLEAN NULL DEFAULT NULL
       COMMENT 'Campo sin uso identificado. Se utiliza?';
 
@@ -1468,44 +1482,6 @@ INSERT INTO `estados_proyecto` (`estado`)
 SELECT 'En Stock' FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) = 'EN STOCK');
 
--- Valores de TipoEstructura NHC: conservar los IDs históricos indicados.
--- Si alguno de esos IDs ya pertenece a otro valor, revisar manualmente; no sobrescribirlo.
-INSERT INTO `tipos_estructura` (`id`, `tipo`)
-SELECT 7, 'FSC' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 7)
-  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'FSC');
-INSERT INTO `tipos_estructura` (`id`, `tipo`)
-SELECT 8, 'MPL' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 8)
-  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'MPL');
-INSERT INTO `tipos_estructura` (`id`, `tipo`)
-SELECT 9, 'RMNH' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE `id` = 9)
-  AND NOT EXISTS (SELECT 1 FROM `tipos_estructura` WHERE UPPER(TRIM(`tipo`)) = 'RMNH');
-
--- Catálogos históricos que faltan en la base destino. No fijar IDs nuevos.
-INSERT INTO `tipos_montaje` (`tipo`)
-SELECT 'Caño' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `tipos_montaje` WHERE UPPER(TRIM(`tipo`)) = 'CAÑO');
-INSERT INTO `tipos_montaje` (`tipo`)
-SELECT 'Macizo' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `tipos_montaje` WHERE UPPER(TRIM(`tipo`)) = 'MACIZO');
-
-INSERT INTO `sectores` (`sector`)
-SELECT 'Desconocido' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `sectores` WHERE UPPER(TRIM(`sector`)) = 'DESCONOCIDO');
-
-INSERT INTO `lineas_negocio` (`linea_negocio`)
-SELECT 'Indefinida' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `lineas_negocio` WHERE UPPER(TRIM(`linea_negocio`)) = 'INDEFINIDA');
-
--- Estados del ERP que no existen todavía en estados_proyecto.
-INSERT INTO `estados_proyecto` (`estado`)
-SELECT 'En certificación' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) = 'EN CERTIFICACIÓN');
-INSERT INTO `estados_proyecto` (`estado`)
-SELECT 'En Stock' FROM DUAL
-WHERE NOT EXISTS (SELECT 1 FROM `estados_proyecto` WHERE UPPER(TRIM(`estado`)) = 'EN STOCK');
 -- ARCA: identificar el documento sin volver a cargar el numero de la cuenta.
 SET @documento_cuenta_existe = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cuentas' AND COLUMN_NAME = 'tipo_documento_arca');

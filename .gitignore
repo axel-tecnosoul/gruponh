@@ -28,6 +28,7 @@ github-deploy-key
 /migraciones-cambio-sistema/reportes/*
 !/migraciones-cambio-sistema/reportes/.gitkeep
 !/migraciones-cambio-sistema/reportes/.htaccess
+!/migraciones-cambio-sistema/reportes/mapeos_confirmados.csv
 
 #.env
 #.env.*
