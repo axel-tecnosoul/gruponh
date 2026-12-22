@@ -1,5 +1,5 @@
 entidad;hoja_origen;id_origen;nombre_origen;tabla_destino;id_destino_candidato;nombre_destino;estado;criterio
-empresa;NHC;NHC;NH Construcciones;empresas;1;NH Construcciones;CONFIRMADO;hoja_origen
+empresa;NHC;NHC;NH Construcciones;empresas;1;NH Construcciones SRL;CONFIRMADO;hoja_origen
 empresa;NHNET;NHNET;NH Net;empresas;2;NH Net;CONFIRMADO;hoja_origen
 moneda;NHC;1;U$S;monedas;1;U$S;CONFIRMADO;usar_catalogo_actual
 moneda;NHNET;1;U$S;monedas;1;U$S;CONFIRMADO;usar_catalogo_actual
