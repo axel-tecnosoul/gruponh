@@ -1059,8 +1059,8 @@ function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $repo
         $companyName = $sourceSheet === 'NHC' ? 'NH Construcciones' : 'NH Net';
         $add('empresa', $sourceSheet, $sourceSheet, $companyName, 'empresas', 'CONFIRMADO', 'ID de empresa indicado para la hoja.', (string)$companyId, $companyName);
     }
-    foreach ([1 => 'U$S', 2 => '$'] as $currencyId => $currencyName) {
-        $add('moneda', 'NHC/NHNET', (string)$currencyId, $currencyName, 'monedas', 'DIRECTO', 'Usar el ID del catálogo actual, según la decisión tomada.', (string)$currencyId, $currencyName);
+    foreach ([1 => ['U$S', 2, 'U$S'], 2 => ['$', 1, '$']] as $sourceCurrencyId => [$sourceCurrencyName, $targetCurrencyId, $targetCurrencyName]) {
+        $add('moneda', 'NHC/NHNET', (string)$sourceCurrencyId, $sourceCurrencyName, 'monedas', 'CONFIRMADO', 'Equivalencia invertida aprobada: el ID de origen se intercambia con el ID destino.', (string)$targetCurrencyId, $targetCurrencyName);
     }
 
     $handle = fopen($reportPath, 'wb');
