@@ -59,9 +59,9 @@ tipo_estructura;NHC;3;MP;tipos_estructura;3;Monoposte;CONFIRMADO;pasar_id_como_v
 tipo_estructura;NHC;4;P;tipos_estructura;4;Pedestal;CONFIRMADO;pasar_id_como_viene_segun_indicacion
 tipo_estructura;NHC;5;FS;tipos_estructura;5;Fast-site;CONFIRMADO;pasar_id_como_viene_segun_indicacion
 tipo_estructura;NHC;6;TT;tipos_estructura;6;Torre Tanque;CONFIRMADO;pasar_id_como_viene_segun_indicacion
-tipo_estructura;NHC;7;FSC;tipos_estructura;7;FSC;ALTA_CATALOGO;ID_destino_indicado
+tipo_estructura;NHC;7;FSC;tipos_estructura;7;Fast Site Contrapesado;ALTA_CATALOGO;ID_destino_indicado
 tipo_estructura;NHC;8;MPL;tipos_estructura;8;MPL;ALTA_CATALOGO;ID_destino_indicado
-tipo_estructura;NHC;9;RMNH;tipos_estructura;9;RMNH;ALTA_CATALOGO;ID_destino_indicado
+tipo_estructura;NHC;9;RMNH;tipos_estructura;9;Radiobase Móvil;ALTA_CATALOGO;ID_destino_indicado
 tipo_estructura;NHNET;1;Mastil;tipos_estructura;1;Mastil;CONFIRMADO;coincidencia_de_nombre
 tipo_estructura;NHNET;2;Torre;tipos_estructura;2;Torre;CONFIRMADO;coincidencia_de_nombre
 tipo_estructura;NHNET;3;Monoposte;tipos_estructura;3;Monoposte;CONFIRMADO;coincidencia_de_nombre

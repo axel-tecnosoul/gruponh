@@ -1004,6 +1004,12 @@ function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $repo
         foreach (($sheetData['items'] ?? []) as $oldId => $sourceName) {
             if ($sheet === 'NHC') {
                 $targetId = (int)$oldId;
+                $targetName = match ($targetId) {
+                    7 => 'Fast Site Contrapesado',
+                    8 => 'MPL',
+                    9 => 'Radiobase Móvil',
+                    default => (string)$sourceName,
+                };
                 $targetRow = null;
                 foreach ($target['tipos_estructura']['rows'] as $candidate) {
                     if ((int)$candidate['id'] === $targetId) {
@@ -1012,9 +1018,9 @@ function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $repo
                     }
                 }
                 if ((int)$oldId >= 7 && (int)$oldId <= 9) {
-                    if ($targetRow !== null && normalizedCatalogName((string)$targetRow['etiqueta']) === normalizedCatalogName((string)$sourceName)) {
+                    if ($targetRow !== null && normalizedCatalogName((string)$targetRow['etiqueta']) === normalizedCatalogName($targetName)) {
                         $status = 'EXISTENTE_ID_FIJO';
-                        $reason = 'Ya existe el mismo código con el ID acordado.';
+                        $reason = 'Ya existe el tipo con el ID y significado esperado.';
                     } elseif ($targetRow !== null) {
                         $status = 'CONFLICTO_ID';
                         $reason = 'El ID destino acordado está ocupado por otro valor; no se sobrescribe.';
@@ -1026,7 +1032,7 @@ function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $repo
                     $status = 'CONFIRMADO_DIRECTO';
                     $reason = 'Conservar el ID de NHC tal como se recibió; la traducción descriptiva queda para corrección posterior.';
                 }
-                $add('tipo_estructura', $sheet, (string)$oldId, (string)$sourceName, 'tipos_estructura', $status, $reason, (string)$targetId, $targetRow ? (string)$targetRow['etiqueta'] : (string)$sourceName);
+                $add('tipo_estructura', $sheet, (string)$oldId, (string)$sourceName, 'tipos_estructura', $status, $reason, (string)$targetId, $targetRow ? (string)$targetRow['etiqueta'] : $targetName);
                 continue;
             }
             $matches = $target['tipos_estructura']['by_name'][normalizedCatalogName((string)$sourceName)] ?? [];
