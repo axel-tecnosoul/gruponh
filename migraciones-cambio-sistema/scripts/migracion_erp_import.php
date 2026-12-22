@@ -491,7 +491,7 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
         $pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
         $foreignKeysDisabled = true;
         $pdo->beginTransaction();
-        foreach ([1 => 'NH Construcciones', 2 => 'NH Net'] as $companyId => $companyName) {
+        foreach ([1 => 'NH Construcciones SRL', 2 => 'NH Net'] as $companyId => $companyName) {
             $companyQuery = $pdo->prepare('SELECT `empresa` FROM `empresas` WHERE `id` = ?');
             $companyQuery->execute([$companyId]);
             if (normalizedCatalogName((string)$companyQuery->fetchColumn()) !== normalizedCatalogName($companyName)) {
@@ -758,7 +758,7 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
         $writeIssue(['tipo' => $kind, 'archivo' => $file, 'hoja' => $sheet, 'fila' => $row, 'clave_origen' => $key, 'detalle' => $detail]);
     };
     $sourceCompany = ['NHC' => 1, 'NHNET' => 2];
-    $companyNames = [1 => 'NH Construcciones', 2 => 'NH Net'];
+    $companyNames = [1 => 'NH Construcciones SRL', 2 => 'NH Net'];
 
 
         foreach ($companyNames as $companyId => $companyName) {
