@@ -39,42 +39,64 @@ $csrf = $_SESSION['csrf_migracion_erp'];
 $error = '';
 $jobId = '';
 
+$schemaIssues = [];
+$schemaCheckError = '';
+try {
+    require_once $projectRoot . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
+    require_once $projectRoot . DIRECTORY_SEPARATOR . 'database.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'migracion_erp_import.php';
+    $schemaPdo = Database::connect();
+    $schemaIssues = erpMigrationSchemaIssues($schemaPdo);
+    Database::disconnect();
+} catch (Throwable $exception) {
+    if (class_exists(Database::class)) {
+        Database::disconnect();
+    }
+    $schemaCheckError = $exception->getMessage();
+}
+$schemaReady = $schemaCheckError === '' && $schemaIssues === [];
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array(($_POST['accion'] ?? ''), ['validar', 'probar', 'confirmar'], true)) {
     if (!hash_equals($csrf, (string)($_POST['csrf'] ?? ''))) {
         http_response_code(403);
         exit('Token CSRF inválido.');
     }
 
-    $jobId = bin2hex(random_bytes(16));
     $mode = (string)$_POST['accion'];
-    $salida = $logDir . DIRECTORY_SEPARATOR . 'consola_' . $jobId . '.txt';
-    $archivoConfiguracionPhp = php_ini_loaded_file();
-    $phpCli = '';
-    if (is_string($archivoConfiguracionPhp)) {
-        $phpCli = dirname($archivoConfiguracionPhp) . DIRECTORY_SEPARATOR . 'php.exe';
-    }
-    $script = __DIR__ . DIRECTORY_SEPARATOR . 'migrar_erp.php';
-    $quote = static fn(string $value): string => '"' . str_replace('"', '\\"', $value) . '"';
-    $command = 'cmd /c start "" /B ' . $quote($phpCli)
-        . ' -d extension=zip ' . $quote($script) . ' --' . $mode . ' --job=' . $jobId
-        . ' > ' . $quote($salida) . ' 2>&1';
+    if (in_array($mode, ['probar', 'confirmar'], true) && !$schemaReady) {
+        $schemaDetail = $schemaIssues !== [] ? implode(', ', $schemaIssues) : $schemaCheckError;
+        $error = 'No se inició la migración: la base destino no está preparada. Revise y aplique manualmente la sección ERP de consultas.sql con un respaldo previo. ' . $schemaDetail;
+    } else {
+        $jobId = bin2hex(random_bytes(16));
+        $salida = $logDir . DIRECTORY_SEPARATOR . 'consola_' . $jobId . '.txt';
+        $archivoConfiguracionPhp = php_ini_loaded_file();
+        $phpCli = '';
+        if (is_string($archivoConfiguracionPhp)) {
+            $phpCli = dirname($archivoConfiguracionPhp) . DIRECTORY_SEPARATOR . 'php.exe';
+        }
+        $script = __DIR__ . DIRECTORY_SEPARATOR . 'migrar_erp.php';
+        $quote = static fn(string $value): string => '"' . str_replace('"', '\\"', $value) . '"';
+        $command = 'cmd /c start "" /B ' . $quote($phpCli)
+            . ' -d extension=zip ' . $quote($script) . ' --' . $mode . ' --job=' . $jobId
+            . ' > ' . $quote($salida) . ' 2>&1';
 
-    try {
-        if ($phpCli === '' || !is_file($phpCli)) {
-            throw new RuntimeException('No se encontró php.exe junto al archivo php.ini de la instalación.');
+        try {
+            if ($phpCli === '' || !is_file($phpCli)) {
+                throw new RuntimeException('No se encontró php.exe junto al archivo php.ini de la instalación.');
+            }
+            $proceso = popen($command, 'r');
+            if ($proceso === false) {
+                throw new RuntimeException('No se pudo abrir el proceso de validación.');
+            }
+            $resultado = pclose($proceso);
+            if ($resultado !== 0) {
+                throw new RuntimeException('El comando de inicio terminó con código ' . $resultado . '.');
+            }
+            $_SESSION['migracion_erp_job'] = $jobId;
+        } catch (Throwable $e) {
+            $error = 'No se pudo iniciar el proceso de validación: ' . $e->getMessage();
+            $jobId = '';
         }
-        $proceso = popen($command, 'r');
-        if ($proceso === false) {
-            throw new RuntimeException('No se pudo abrir el proceso de validación.');
-        }
-        $resultado = pclose($proceso);
-        if ($resultado !== 0) {
-            throw new RuntimeException('El comando de inicio terminó con código ' . $resultado . '.');
-        }
-        $_SESSION['migracion_erp_job'] = $jobId;
-    } catch (Throwable $e) {
-        $error = 'No se pudo iniciar el proceso de validación: ' . $e->getMessage();
-        $jobId = '';
     }
 }
 
@@ -91,8 +113,15 @@ if (isset($_GET['estado'])) {
     $text = is_file($outputPath) ? (string)file_get_contents($outputPath) : '';
     $progressPath = $logDir . DIRECTORY_SEPARATOR . 'estado_' . $requestedJob . '.json';
     $progress = is_file($progressPath) ? json_decode((string)file_get_contents($progressPath), true) : null;
+    $summaryPath = $logDir . DIRECTORY_SEPARATOR . 'resumen_' . $requestedJob . '.json';
+    $summary = is_file($summaryPath) ? json_decode((string)file_get_contents($summaryPath), true) : null;
     $finished = is_array($progress) && str_starts_with((string)($progress['estado'] ?? ''), 'terminado');
-    echo json_encode(['finalizado' => $finished, 'salida' => $text, 'progreso' => $progress], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    echo json_encode([
+        'finalizado' => $finished,
+        'salida' => $text,
+        'progreso' => $progress,
+        'resumen' => is_array($summary) ? $summary : null,
+    ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
 ?>
@@ -103,38 +132,163 @@ if (isset($_GET['estado'])) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Migración ERP</title>
   <style>
-    body{font:16px system-ui,sans-serif;max-width:980px;margin:2rem auto;padding:0 1rem;color:#222}
-    button{padding:.65rem 1rem;cursor:pointer} pre{white-space:pre-wrap;background:#f4f4f4;padding:1rem;min-height:8rem}
-    .error{color:#a00}.note{color:#555}
+    body{font:16px system-ui,sans-serif;max-width:1080px;margin:2rem auto;padding:0 1rem;color:#222}
+    h1{margin-top:0}
+    .note{color:#555}
+    .links{margin:.75rem 0 1.25rem}
+    .links a{margin-right:1rem}
+    button{padding:.65rem 1rem;cursor:pointer}
+    button:disabled{opacity:.55;cursor:not-allowed}
+    pre{white-space:pre-wrap;background:#f4f4f4;padding:1rem;min-height:8rem;border-radius:6px}
+    .alert{padding:1rem 1.15rem;border-radius:6px;margin:1rem 0;border:1px solid}
+    .alert-danger{background:#f8d7da;border-color:#f5c2c7;color:#842029}
+    .alert-warning{background:#fff3cd;border-color:#ffeeba;color:#664d03}
+    .alert-info{background:#e7f1ff;border-color:#b6d4fe;color:#084298}
+    .alert ul{margin:.5rem 0 0 1.2rem;padding:0}
+    .resultado-resumen{background:#f8f9fa;border:1px solid #dee2e6;border-radius:6px;padding:1rem 1.15rem;margin:1rem 0}
+    .resultado-resumen h2{font-size:1.1rem;margin:0 0 .65rem}
+    .resultado-resumen ul{margin:.5rem 0 1rem 1.2rem;padding:0}
+    .resultado-resumen table{border-collapse:collapse;margin:.5rem 0 1rem;font-size:.92rem}
+    .resultado-resumen th,.resultado-resumen td{border:1px solid #dee2e6;padding:.3rem .55rem;text-align:left}
+    .resultado-resumen th{background:#fff}
+    .lista-errores{color:#842029}
   </style>
 </head>
 <body>
   <h1>Migración ERP</h1>
-  <p class="note">Validar no escribe. Probar abre una transacción y termina con ROLLBACK. Confirmar escribe y requiere haber revisado previamente el mapeo y el resumen.</p>
+  <p class="note">Validar no escribe. Probar abre una transacción, elimina los datos destino y termina con ROLLBACK. Confirmar elimina los datos actuales de sitios, proyectos, presupuestos y tareas, carga los registros del ERP y requiere haber revisado previamente el mapeo y el resumen.</p>
+  <p class="links">
+    <a href="migrar_erp_resultados.php">Resultados e historial de migraciones</a>
+    <a href="migrar_erp_previsualizacion.php">Vista previa de tablas destino</a>
+  </p>
   <p>Revisión de mapeos: <a href="?reporte=mapeos_aprobados.csv">CSV aprobado</a> · <a href="?reporte=mapeos_candidatos.csv">candidatos calculados para esta base</a> · <a href="?reporte=simulacion_resultado_final.md">simulación de resultado</a></p>
-  <?php if ($error !== ''): ?><p class="error"><?=htmlspecialchars($error, ENT_QUOTES, 'UTF-8')?></p><?php endif; ?>
+
+  <?php if (!$schemaReady): ?>
+    <div class="alert alert-danger">
+      <strong>La base destino no está preparada para importar.</strong>
+      <?php if ($schemaIssues !== []): ?>
+        <p class="mb-1 mt-2">Faltan estos cambios de esquema de la sección ERP de <code>consultas.sql</code>:</p>
+        <ul>
+          <?php foreach ($schemaIssues as $issue): ?>
+            <li><code><?=htmlspecialchars($issue, ENT_QUOTES, 'UTF-8')?></code></li>
+          <?php endforeach; ?>
+        </ul>
+      <?php else: ?>
+        <p class="mb-1 mt-2">No se pudo comprobar el esquema: <?=htmlspecialchars($schemaCheckError, ENT_QUOTES, 'UTF-8')?></p>
+      <?php endif; ?>
+      <p class="mb-0">Realice un respaldo y aplique manualmente las consultas pendientes. Mientras tanto, <strong>Probar con rollback</strong> y <strong>Confirmar migración</strong> quedan bloqueados.</p>
+    </div>
+  <?php else: ?>
+    <div class="alert alert-info">Esquema destino verificado. Puede ejecutar la validación, la prueba con rollback o la confirmación.</div>
+  <?php endif; ?>
+
+  <?php if ($error !== ''): ?><div class="alert alert-danger"><?=htmlspecialchars($error, ENT_QUOTES, 'UTF-8')?></div><?php endif; ?>
+
   <form method="post" onsubmit="return validarAccion(event)">
     <input type="hidden" name="csrf" value="<?=htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8')?>">
     <button type="submit" name="accion" value="validar">Validar</button>
-    <button type="submit" name="accion" value="probar">Probar con rollback</button>
-    <button type="submit" name="accion" value="confirmar">Confirmar migración</button>
+    <button type="submit" name="accion" value="probar" <?=$schemaReady ? '' : 'disabled' ?>>Probar con rollback</button>
+    <button type="submit" name="accion" value="confirmar" <?=$schemaReady ? '' : 'disabled' ?>>Confirmar migración</button>
   </form>
   <script>
     function validarAccion(event) {
       const accion = event.submitter?.value;
-      if (accion === 'confirmar' && !confirm('¿Confirmás la migración real? Esta acción guardará datos en la base.')) {
+      if (accion === 'confirmar' && !confirm('¿Confirmás la migración real? Esta acción eliminará los datos actuales de sitios, proyectos, presupuestos y tareas y guardará los nuevos registros en la base.')) {
         event.preventDefault();
         return false;
       }
       return true;
     }
   </script>
+
   <?php if ($jobId !== ''): ?>
     <h2>Resultado</h2>
+    <div id="resumenFinal" class="resultado-resumen" hidden></div>
     <pre id="salida">Iniciando validación…</pre>
     <script>
       const job = <?=json_encode($jobId)?>;
       const output = document.getElementById('salida');
+      const resumenFinal = document.getElementById('resumenFinal');
+
+      function agregarLinea(lista, etiqueta, valor) {
+        const li = document.createElement('li');
+        const strong = document.createElement('strong');
+        strong.textContent = etiqueta + ': ';
+        li.appendChild(strong);
+        li.appendChild(document.createTextNode(String(valor)));
+        lista.appendChild(li);
+      }
+
+      function mostrarResumen(resumen) {
+        resumenFinal.innerHTML = '';
+        resumenFinal.hidden = false;
+        const titulo = document.createElement('h2');
+        titulo.textContent = 'Resumen de la ejecución';
+        resumenFinal.appendChild(titulo);
+
+        const lista = document.createElement('ul');
+        agregarLinea(lista, 'Ejecución', resumen.ejecucion || job);
+        agregarLinea(lista, 'Modo', resumen.modo || '');
+        agregarLinea(lista, 'Duración', (resumen.duracion_segundos !== undefined ? resumen.duracion_segundos + ' s' : '—'));
+        agregarLinea(lista, 'Incidencias registradas', resumen.incidencias_registradas ?? 0);
+        agregarLinea(lista, 'Escrituras en BD', resumen.escrituras_en_bd ? 'Sí' : 'No');
+
+        if (resumen.resultado_importacion) {
+          const imp = resumen.resultado_importacion;
+          agregarLinea(lista, 'Estado de importación', imp.estado || '—');
+          if (imp.bloqueantes !== undefined) agregarLinea(lista, 'Bloqueantes', imp.bloqueantes);
+          if (imp.tablas && typeof imp.tablas === 'object') {
+            const tabla = document.createElement('table');
+            const cabecera = document.createElement('tr');
+            ['Tabla', 'Eliminados', 'Insertados'].forEach(function (texto) {
+              const th = document.createElement('th');
+              th.textContent = texto;
+              cabecera.appendChild(th);
+            });
+            tabla.appendChild(cabecera);
+            Object.keys(imp.tablas).forEach(function (entidad) {
+              const datos = imp.tablas[entidad] || {};
+              const fila = document.createElement('tr');
+              [entidad, datos.eliminados ?? 0, datos.insertados ?? 0].forEach(function (valor) {
+                const td = document.createElement('td');
+                td.textContent = String(valor);
+                fila.appendChild(td);
+              });
+              tabla.appendChild(fila);
+            });
+            resumenFinal.appendChild(lista);
+            resumenFinal.appendChild(tabla);
+          } else {
+            resumenFinal.appendChild(lista);
+          }
+        } else if (resumen.resultado_previsualizacion) {
+          agregarLinea(lista, 'Registros previsualizados', JSON.stringify(resumen.resultado_previsualizacion.registros || {}));
+          resumenFinal.appendChild(lista);
+        } else {
+          resumenFinal.appendChild(lista);
+        }
+
+        if (Array.isArray(resumen.errores_fatales) && resumen.errores_fatales.length) {
+          const erroresTitulo = document.createElement('h3');
+          erroresTitulo.className = 'h6';
+          erroresTitulo.textContent = 'Errores fatales';
+          resumenFinal.appendChild(erroresTitulo);
+          const errores = document.createElement('ul');
+          errores.className = 'lista-errores';
+          resumen.errores_fatales.forEach(function (texto) {
+            const li = document.createElement('li');
+            li.textContent = texto;
+            errores.appendChild(li);
+          });
+          resumenFinal.appendChild(errores);
+        }
+
+        const enlace = document.createElement('a');
+        enlace.href = 'migrar_erp_resultados.php?run=' + encodeURIComponent(resumen.ejecucion || job);
+        enlace.textContent = 'Ver resultado detallado y descargar archivos';
+        resumenFinal.appendChild(enlace);
+      }
+
       async function consultar() {
         const response = await fetch('?estado=1&job=' + encodeURIComponent(job), {credentials:'same-origin'});
         const result = await response.json();
@@ -143,7 +297,23 @@ if (isset($_GET['estado'])) {
           ? `${progress.etapa || 'Procesando'} — ${progress.archivo} / ${progress.hoja || ''} (${progress.fila || 0}/${progress.total_filas || 0})\n`
           : (progress.etapa ? `${progress.etapa}${progress.registros ? ` — ${progress.registros} registros` : ''}\n` : '');
         output.textContent = (progressText + (result.salida || 'Procesando…')).slice(-16000);
-        if (!result.finalizado) setTimeout(consultar, 1500);
+        if (!result.finalizado) {
+          setTimeout(consultar, 1500);
+        } else {
+          output.hidden = true;
+          if (result.resumen) {
+            mostrarResumen(result.resumen);
+          } else {
+            resumenFinal.hidden = false;
+            const aviso = document.createElement('p');
+            aviso.textContent = 'El proceso terminó, pero todavía no se encontró el resumen.';
+            resumenFinal.appendChild(aviso);
+            const enlace = document.createElement('a');
+            enlace.href = 'migrar_erp_resultados.php?run=' + encodeURIComponent(job);
+            enlace.textContent = 'Ver resultado detallado';
+            resumenFinal.appendChild(enlace);
+          }
+        }
       }
       consultar();
     </script>

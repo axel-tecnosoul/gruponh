@@ -1081,7 +1081,7 @@ function cliOptions(array $argv): array
     $mode = null;
     $jobId = null;
     foreach (array_slice($argv, 1) as $argument) {
-        if (in_array($argument, ['--validar', '--probar', '--confirmar'], true)) {
+        if (in_array($argument, ['--validar', '--probar', '--confirmar', '--previsualizar'], true)) {
             $mode = substr($argument, 2);
         } elseif (str_starts_with($argument, '--job=')) {
             $candidate = substr($argument, 6);
@@ -1094,7 +1094,7 @@ function cliOptions(array $argv): array
         }
     }
     if ($mode === null) {
-        fwrite(STDERR, "Uso: php migrar_erp.php --validar|--probar|--confirmar [--job=<token>]\n");
+        fwrite(STDERR, "Uso: php migrar_erp.php --validar|--previsualizar|--probar|--confirmar [--job=<token>]\n");
         exit(2);
     }
     return [$mode, $jobId];
@@ -1161,6 +1161,55 @@ $writeProgress = static function (array $state) use ($progressPath, $runId): voi
 };
 $writeProgress(['estado' => 'iniciando', 'etapa' => 'inventario']);
 
+if (in_array($mode, ['probar', 'confirmar'], true)) {
+    $schemaIssues = [];
+    try {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'migracion_erp_import.php';
+        $schemaPdo = Database::connect();
+        $schemaIssues = erpMigrationSchemaIssues($schemaPdo);
+        Database::disconnect();
+    } catch (Throwable $exception) {
+        Database::disconnect();
+        $schemaIssues[] = 'No se pudo comprobar el esquema destino: ' . $exception->getMessage();
+    }
+    if ($schemaIssues !== []) {
+        $schemaMessage = 'Faltan cambios de esquema. Revise y ejecute manualmente la sección ERP de consultas.sql: ' . implode(', ', $schemaIssues);
+        $fatalErrors[] = $schemaMessage;
+        $writeIssue(['tipo' => 'error_fatal_esquema', 'detalle' => $schemaMessage]);
+        fclose($issuesHandle);
+        $summary = [
+            'ejecucion' => $runId,
+            'modo' => $mode,
+            'archivos_esperados' => $expectedFiles,
+            'archivos_faltantes' => [],
+            'catalogos' => [],
+            'mapeos_candidatos' => null,
+            'estructura_registros' => [],
+            'validacion_tareas' => [],
+            'resultado_importacion' => null,
+            'incidencias_registradas' => $issueCount,
+            'errores_fatales' => $fatalErrors,
+            'duracion_segundos' => round(microtime(true) - $startedAt, 2),
+            'memoria_pico_mb' => round(memory_get_peak_usage(true) / 1024 / 1024, 2),
+            'log_detallado' => $issuesPath,
+            'escrituras_en_bd' => false,
+        ];
+        file_put_contents($summaryPath, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL);
+        $writeProgress([
+            'estado' => 'terminado_con_incidencias',
+            'etapa' => 'finalizado',
+            'resumen' => $summaryPath,
+            'log' => $issuesPath,
+            'incidencias' => $issueCount,
+        ]);
+        echo $schemaMessage . PHP_EOL;
+        echo 'Resumen: ' . $summaryPath . PHP_EOL;
+        echo 'Detalle: ' . $issuesPath . PHP_EOL;
+        echo 'Duración: ' . $summary['duracion_segundos'] . ' s; memoria pico: ' . $summary['memoria_pico_mb'] . ' MB' . PHP_EOL;
+        exit(1);
+    }
+}
+
 foreach ($expectedFiles as $filename) {
     if (!is_file($excelDir . DIRECTORY_SEPARATOR . $filename)) {
         $missingFiles[] = $filename;
@@ -1170,6 +1219,57 @@ foreach ($expectedFiles as $filename) {
             'detalle' => 'Archivo de origen requerido aún no disponible; no se importará ninguna tabla en modo validación.',
         ]);
     }
+}
+
+if ($mode === 'previsualizar') {
+    $previewSummary = null;
+    if ($missingFiles === [] && $fatalErrors === []) {
+        try {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'migracion_erp_import.php';
+            $pdo = Database::connect();
+            $previewSummary = erpRunPreview($pdo, $excelDir, __DIR__, $runId, $writeIssue, $writeProgress);
+            Database::disconnect();
+        } catch (Throwable $exception) {
+            Database::disconnect();
+            $fatalErrors[] = $exception->getMessage();
+            $writeIssue(['tipo' => 'error_fatal_previsualizacion', 'detalle' => $exception->getMessage()]);
+        }
+    }
+    fclose($issuesHandle);
+    $summary = [
+        'ejecucion' => $runId,
+        'modo' => $mode,
+        'archivos_faltantes' => $missingFiles,
+        'resultado_previsualizacion' => $previewSummary,
+        'incidencias_registradas' => $issueCount,
+        'errores_fatales' => $fatalErrors,
+        'duracion_segundos' => round(microtime(true) - $startedAt, 2),
+        'memoria_pico_mb' => round(memory_get_peak_usage(true) / 1024 / 1024, 2),
+        'log_detallado' => $issuesPath,
+        'escrituras_en_bd' => false,
+    ];
+    file_put_contents($summaryPath, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL);
+    $writeProgress([
+        'estado' => ($fatalErrors !== [] || $missingFiles !== [] || $issueCount > 0) ? 'terminado_con_incidencias' : 'terminado',
+        'etapa' => 'finalizado',
+        'resumen' => $summaryPath,
+        'log' => $issuesPath,
+        'incidencias' => $issueCount,
+        'sqlite' => $previewSummary['sqlite'] ?? null,
+    ]);
+    echo ($fatalErrors === [] && $missingFiles === [])
+        ? 'Vista previa terminada; no se modificó la base de datos.' . PHP_EOL
+        : 'Vista previa terminada con incidencias.' . PHP_EOL;
+    if ($previewSummary !== null) {
+        echo 'Registros: ' . json_encode($previewSummary['registros'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+        echo 'Archivo: ' . $previewSummary['sqlite'] . PHP_EOL;
+    }
+    echo 'Archivos de origen faltantes: ' . count($missingFiles) . PHP_EOL;
+    echo 'Incidencias registradas: ' . $issueCount . PHP_EOL;
+    echo 'Duración: ' . $summary['duracion_segundos'] . ' s; memoria pico: ' . $summary['memoria_pico_mb'] . ' MB' . PHP_EOL;
+    echo 'Resumen: ' . $summaryPath . PHP_EOL;
+    echo 'Detalle: ' . $issuesPath . PHP_EOL;
+    exit(($fatalErrors !== [] || $missingFiles !== [] || $issueCount > 0) ? 1 : 0);
 }
 
 // Los catálogos se cuentan por IDs con datos reales; no se usa el rango
