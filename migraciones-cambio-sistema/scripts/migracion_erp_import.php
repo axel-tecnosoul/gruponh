@@ -340,11 +340,17 @@ function erpBuildBudgetRecord(array $r, ?int $mappedUserId, int $desconocidoUser
     $revision = (int)erpRaw($r['Revision'] ?? null);
     $emisor = erpRaw($r['Emisor'] ?? null);
     $userId = $mappedUserId ?? $desconocidoUser;
+    $sourceCurrencyId = erpRaw($r['IdMoneda'] ?? null);
+    $currencyId = match ($sourceCurrencyId) {
+        '1' => '2',
+        '2' => '1',
+        default => $sourceCurrencyId,
+    };
     $data = [
         'nro' => $number, 'id_empresa' => $company, 'nro_revision' => $revision,
         'fecha' => erpParseDate($r['Fecha'] ?? null), 'id_cuenta' => erpRaw($r['IdCliente'] ?? null),
         'solicitante' => erpRaw($r['Solicitante'] ?? null), 'referencia' => erpRaw($r['Referencia'] ?? null),
-        'descripcion' => erpRaw($r['Descripcion'] ?? null), 'id_moneda' => erpRaw($r['IdMoneda'] ?? null),
+        'descripcion' => erpRaw($r['Descripcion'] ?? null), 'id_moneda' => $currencyId,
         'monto' => erpParseNumber($r['Monto'] ?? null), 'adjudicado' => erpParseBoolean($r['Adjudicado'] ?? null),
         'observaciones' => erpRaw($r['Observaciones'] ?? null), 'certificacion' => '', 'forma_pago' => '',
         'plazo_entrega_dias' => null, 'validez_oferta_dias' => null, 'id_usuario' => $userId,

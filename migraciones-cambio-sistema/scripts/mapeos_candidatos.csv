@@ -1,10 +1,10 @@
 entidad;hoja_origen;id_origen;nombre_origen;tabla_destino;id_destino_candidato;nombre_destino;estado;criterio
 empresa;NHC;NHC;NH Construcciones;empresas;1;NH Construcciones SRL;CONFIRMADO;hoja_origen
 empresa;NHNET;NHNET;NH Net;empresas;2;NH Net;CONFIRMADO;hoja_origen
-moneda;NHC;1;U$S;monedas;1;U$S;CONFIRMADO;usar_catalogo_actual
-moneda;NHNET;1;U$S;monedas;1;U$S;CONFIRMADO;usar_catalogo_actual
-moneda;NHC;2;$;monedas;2;$;CONFIRMADO;usar_catalogo_actual
-moneda;NHNET;2;$;monedas;2;$;CONFIRMADO;usar_catalogo_actual
+moneda;NHC;1;U$S;monedas;2;U$S;CONFIRMADO;invertir_id_por_catalogo_destino
+moneda;NHNET;1;U$S;monedas;2;U$S;CONFIRMADO;invertir_id_por_catalogo_destino
+moneda;NHC;2;$;monedas;1;$;CONFIRMADO;invertir_id_por_catalogo_destino
+moneda;NHNET;2;$;monedas;1;$;CONFIRMADO;invertir_id_por_catalogo_destino
 tipo_proyecto;NHC;1;Auditoria;tipos_proyecto;1;Auditoria;CONFIRMADO;coincidencia_de_nombre
 tipo_proyecto;NHC;2;Ingenieria;tipos_proyecto;2;Ingenieria;CONFIRMADO;coincidencia_de_nombre
 tipo_proyecto;NHC;3;Fabricacion;tipos_proyecto;3;Fabricacion;CONFIRMADO;coincidencia_de_nombre
