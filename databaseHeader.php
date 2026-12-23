@@ -1,11 +1,8 @@
 <?php
+require_once __DIR__ . '/database.php';
+
 class Database2
 {
-    private static $dbHost = 'localhost' ;
-    private static $dbName = 'gruponh' ;
-    private static $dbUsername = 'root';
-    private static $dbUserPassword = '';
-
     private static $cont  = null;
     
     public function __construct()
@@ -18,7 +15,8 @@ class Database2
         // One connection through whole application
         if (null == self::$cont) {
             try {
-                self::$cont =  new PDO("mysql:host=".self::$dbHost.";"."dbname=".self::$dbName.";charset=utf8", self::$dbUsername, self::$dbUserPassword);
+                $configuracion = Database::configuracionConexion();
+                self::$cont = new PDO("mysql:host=".$configuracion['host'].";dbname=".$configuracion['nombre'].";charset=utf8", $configuracion['usuario'], $configuracion['contrasenia']);
             } catch (PDOException $e) {
                 die($e->getMessage());
             }
