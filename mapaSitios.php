@@ -110,8 +110,8 @@ var defaultLayers = platform.createDefaultLayers();
 function addMarkersToMap(map) {
     <?php
     $pdo = Database::connect();
-			$sql = "SELECT s.`latitud`, s.`longitud`,s.nro_sitio, s.nro_subsitio, s.nombre sitio FROM sitios s 
-			inner join paises pa on pa.id = s.id_pais inner join provincias prov on prov.id = s.id_provincia inner join localidades loc on loc.id = s.id_localidad inner join cuentas cue on cue.id = s.`id_cuenta_duenio` 
+			$sql = "SELECT s.`latitud`, s.`longitud`,s.nro_sitio, s.nro_subsitio, s.nombre sitio, e.empresa FROM sitios s
+			inner join paises pa on pa.id = s.id_pais inner join provincias prov on prov.id = s.id_provincia inner join localidades loc on loc.id = s.id_localidad inner join cuentas cue on cue.id = s.`id_cuenta_duenio` inner join empresas e on e.id = s.id_empresa
             WHERE s.`latitud` <> '' AND s.`longitud` <> ''";
 			if (!empty($_GET['nro'])) {
 				$sql .= " and s.nro_sitio = ".$_GET['nro'];
@@ -127,7 +127,7 @@ function addMarkersToMap(map) {
         if ($row[1] != 0) {
     ?>
         var marker = new H.map.Marker({lat: <?php echo $row[0]; ?>, lng: <?php echo $row[1]; ?>});
-		marker.setData('<?php echo addslashes($row["nro_sitio"]."-".$row["nro_subsitio"].": ".$row["sitio"]); ?>');
+		marker.setData('<?php echo addslashes($row["empresa"]." | ".$row["nro_sitio"]."-".$row["nro_subsitio"].": ".$row["sitio"]); ?>');
         map.addObject(marker);
     <?php
         }

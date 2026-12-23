@@ -84,9 +84,8 @@ $direccion = $data['valor'];?>
                                       $selected = " selected ";
                                     }
                                   }
-                                  $empresa_corta = !empty($fila['empresa']) ? ' ('.substr($fila['empresa'], 0, 4).')' : '';
                                   ?>
-                                  <option value='<?=$fila['id']?>' <?=$selected?>><?=$fila['nro_sitio'].'-'.$fila['nro_subsitio'].'-'.$fila['nro'].': '.$fila['nombre'].$empresa_corta?></option><?php
+                                  <option value='<?=$fila['id']?>' <?=$selected?>><?=htmlspecialchars($fila['empresa'].' | '.$fila['nro_sitio'].'-'.$fila['nro_subsitio'].'-'.$fila['nro'].': '.$fila['nombre'], ENT_QUOTES, 'UTF-8')?></option><?php
                                 }
                                 Database::disconnect();?>
                               </select>

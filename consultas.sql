@@ -1661,3 +1661,288 @@ ALTER TABLE sitios
 
 ALTER TABLE proyectos
     MODIFY COLUMN nombre TEXT NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- CUARENTENA DE REGISTROS ERP OMITIDOS
+-- Ejecutar manualmente antes de --probar/--confirmar. Esta tabla conserva las
+-- filas omitidas con sus datos originales y no se vacía con limpiar_migracion_erp.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `migracion_erp_omitidos` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `ejecucion` VARCHAR(80) NOT NULL,
+  `entidad` VARCHAR(40) NOT NULL,
+  `archivo` VARCHAR(255) NOT NULL,
+  `hoja` VARCHAR(64) DEFAULT NULL,
+  `fila_origen` INT UNSIGNED DEFAULT NULL,
+  `clave_origen` VARCHAR(512) DEFAULT NULL,
+  `motivo` VARCHAR(100) NOT NULL,
+  `detalle` TEXT NOT NULL,
+  `registro_origen` LONGTEXT NOT NULL,
+  `fecha_registro` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_migracion_erp_omitidos_ejecucion` (`ejecucion`),
+  KEY `idx_migracion_erp_omitidos_origen` (`entidad`, `archivo`(80), `hoja`, `fila_origen`),
+  KEY `idx_migracion_erp_omitidos_motivo` (`motivo`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Consultar los registros omitidos de una ejecución:
+-- SELECT `entidad`, `archivo`, `hoja`, `fila_origen`, `clave_origen`, `motivo`, `detalle`, `registro_origen`, `fecha_registro`
+-- FROM `migracion_erp_omitidos`
+-- WHERE `ejecucion` = '<id_ejecucion>'
+-- ORDER BY `entidad`, `archivo`, `hoja`, `fila_origen`, `id`;
+
+-- ---------------------------------------------------------------------------
+-- VACIADO Y REINICIO DE IDs PARA LA CARGA ERP (manual, separado del migrador)
+-- Revisar primero con CALL limpiar_migracion_erp(0). Solo después de validar
+-- la lista y tener backup, ejecutar CALL limpiar_migracion_erp(1).
+-- ---------------------------------------------------------------------------
+
+SET NAMES utf8mb4;
+DROP PROCEDURE IF EXISTS `limpiar_migracion_erp`;
+DELIMITER $$
+CREATE PROCEDURE `limpiar_migracion_erp`(IN p_ejecutar TINYINT)
+limpieza: BEGIN
+  DECLARE v_roots INT DEFAULT 0;
+  DECLARE v_added INT DEFAULT 1;
+  DECLARE v_pending INT DEFAULT 0;
+  DECLARE v_table VARCHAR(64) DEFAULT NULL;
+  DECLARE v_auto_increment INT DEFAULT 0;
+  DECLARE v_deleted BIGINT DEFAULT 0;
+  DECLARE v_logs_deleted BIGINT DEFAULT 0;
+  DECLARE v_notifications_deleted BIGINT DEFAULT 0;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET FOREIGN_KEY_CHECKS = 1;
+    DROP TEMPORARY TABLE IF EXISTS `_migracion_erp_limpieza`;
+    DROP TEMPORARY TABLE IF EXISTS `_migracion_erp_candidatas`;
+    RESIGNAL;
+  END;
+
+  SELECT COUNT(DISTINCT `TABLE_NAME`) INTO v_roots
+  FROM `INFORMATION_SCHEMA`.`TABLES`
+  WHERE `TABLE_SCHEMA` = DATABASE()
+    AND `TABLE_NAME` IN ('sitios', 'proyectos', 'presupuestos', 'tareas');
+
+  IF v_roots <> 4 THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Faltan una o más tablas destino ERP: sitios, proyectos, presupuestos, tareas.';
+  END IF;
+
+  DROP TEMPORARY TABLE IF EXISTS `_migracion_erp_limpieza`;
+  CREATE TEMPORARY TABLE `_migracion_erp_limpieza` (
+    `table_name` VARCHAR(64) NOT NULL PRIMARY KEY,
+    `procesada` TINYINT NOT NULL DEFAULT 0,
+    `filas_eliminadas` BIGINT NOT NULL DEFAULT 0
+  ) ENGINE=InnoDB;
+  CREATE TEMPORARY TABLE `_migracion_erp_candidatas` (
+    `table_name` VARCHAR(64) NOT NULL PRIMARY KEY
+  ) ENGINE=InnoDB;
+
+  INSERT IGNORE INTO `_migracion_erp_limpieza` (`table_name`)
+  SELECT `TABLE_NAME`
+  FROM `INFORMATION_SCHEMA`.`TABLES`
+  WHERE `TABLE_SCHEMA` = DATABASE()
+    AND `TABLE_NAME` IN ('sitios', 'proyectos', 'presupuestos', 'tareas');
+
+  -- Tablas legadas relacionadas lógicamente pero sin una FK declarada.
+  INSERT IGNORE INTO `_migracion_erp_limpieza` (`table_name`)
+  SELECT `TABLE_NAME`
+  FROM `INFORMATION_SCHEMA`.`TABLES`
+  WHERE `TABLE_SCHEMA` = DATABASE()
+    AND `TABLE_NAME` IN (
+      'computos_old', 'presupuestos_old', 'presupuestos_detalle_old',
+      'presupuestos_revisiones', 'presupuestos_revisiones_old',
+      'listas_corte_revisiones_old', 'ordenes_trabajo_old', 'packing_lists_revisiones_old'
+    );
+
+  -- Descubrir en el esquema activo las dependencias FK directas y transitivas.
+  SET v_added = 1;
+  WHILE v_added > 0 DO
+    DELETE FROM `_migracion_erp_candidatas`;
+    INSERT IGNORE INTO `_migracion_erp_candidatas` (`table_name`)
+    SELECT DISTINCT kcu.`TABLE_NAME`
+    FROM `INFORMATION_SCHEMA`.`KEY_COLUMN_USAGE` kcu
+    INNER JOIN `_migracion_erp_limpieza` padre
+      ON padre.`table_name` = kcu.`REFERENCED_TABLE_NAME`
+    WHERE kcu.`TABLE_SCHEMA` = DATABASE()
+      AND kcu.`REFERENCED_TABLE_SCHEMA` = DATABASE()
+      AND kcu.`REFERENCED_TABLE_NAME` IS NOT NULL;
+    INSERT IGNORE INTO `_migracion_erp_limpieza` (`table_name`)
+    SELECT `table_name` FROM `_migracion_erp_candidatas`;
+    SET v_added = ROW_COUNT();
+  END WHILE;
+
+  -- El inventario previo muestra estimación de filas y si la tabla tiene ID autoincremental.
+  SELECT limpieza.`table_name`, tablas.`TABLE_ROWS` AS `filas_estimadas`,
+         EXISTS (
+           SELECT 1 FROM `INFORMATION_SCHEMA`.`COLUMNS` columnas
+           WHERE columnas.`TABLE_SCHEMA` = DATABASE()
+             AND columnas.`TABLE_NAME` = limpieza.`table_name`
+             AND columnas.`EXTRA` LIKE '%auto_increment%'
+         ) AS `reiniciara_auto_increment`
+  FROM `_migracion_erp_limpieza` limpieza
+  LEFT JOIN `INFORMATION_SCHEMA`.`TABLES` tablas
+    ON tablas.`TABLE_SCHEMA` = DATABASE()
+   AND tablas.`TABLE_NAME` = limpieza.`table_name`
+  ORDER BY limpieza.`table_name`;
+
+  -- Referencias lógicas sin FK: se eliminan solo los logs y avisos de módulos
+  -- cuyo ID de entidad se va a reutilizar; se conserva el resto del historial.
+  IF EXISTS (SELECT 1 FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'logs') THEN
+    SELECT 'logs relacionados' AS `grupo`, COUNT(*) AS `filas_estimadas`
+    FROM `logs`
+    WHERE `modulo` IN (
+      'Sitios', 'Proyectos', 'Presupuestos', 'Tareas', 'Cómputos', 'Computos', 'CÃ³mputos',
+      'Listas de Corte', 'Lista de Corte', 'Packing List', 'Pedidos', 'Despachos', 'Egresos',
+      'Compras', 'Facturas de Venta', 'Facturas de Compra', 'Ordenes de Trabajo', 'Orden de Trabajo',
+      'Orden Compra Clientes', 'Ordenes de Compra Clientes', 'Orden de Compra Cliente',
+      'Certificado Avance', 'Certificado de Avance', 'Certificados Maestros', 'Certificado Maestro', 'Sucesos', 'Sucesos Proyecto'
+    ) OR `link` LIKE 'verSitio.php?id=%'
+      OR `link` LIKE 'verProyecto.php?id=%'
+      OR `link` LIKE 'verPresupuesto.php?id=%'
+      OR `link` LIKE 'verTarea.php?id=%'
+      OR `link` LIKE 'verComputo.php?id=%'
+      OR `link` LIKE 'verDespacho.php?id=%'
+      OR `link` LIKE 'verOrdenCompraCliente.php?id=%'
+      OR `link` LIKE 'verFacturaVenta.php?id=%'
+      OR `link` LIKE 'imprimirListaCorte.php?id=%'
+      OR `link` LIKE 'verPackingList.php?id=%'
+      OR `link` LIKE 'verPedidoDirecto.php?id=%'
+      OR `link` LIKE 'verPedido.php?id=%'
+      OR `link` LIKE 'verCompra.php?id=%'
+      OR `link` LIKE 'verOrdenTrabajo.php?id=%'
+      OR `link` LIKE 'verCertificadoMaestro.php?id=%'
+      OR `link` LIKE 'verCertificadoAvance.php?id=%'
+      OR `link` LIKE 'verEgreso.php?id=%';
+  END IF;
+  IF EXISTS (SELECT 1 FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'notificaciones') THEN
+    SELECT 'notificaciones relacionadas (tipos 1-21)' AS `grupo`, COUNT(*) AS `filas_estimadas`
+    FROM `notificaciones` WHERE `id_tipo_notificacion` BETWEEN 1 AND 21;
+  END IF;
+
+  IF COALESCE(p_ejecutar, 0) <> 1 THEN
+    DROP TEMPORARY TABLE `_migracion_erp_limpieza`;
+    DROP TEMPORARY TABLE `_migracion_erp_candidatas`;
+    LEAVE limpieza;
+  END IF;
+
+  -- Se vacía toda la clausura de dependencias; cuentas, cuentas_origen,
+  -- usuarios, empresas y catálogos no son descendientes y se conservan.
+  SET FOREIGN_KEY_CHECKS = 0;
+  SET v_pending = 1;
+  WHILE v_pending > 0 DO
+    SELECT COUNT(*) INTO v_pending
+    FROM `_migracion_erp_limpieza`
+    WHERE `procesada` = 0;
+
+    IF v_pending > 0 THEN
+      SELECT `table_name` INTO v_table
+      FROM `_migracion_erp_limpieza`
+      WHERE `procesada` = 0
+      ORDER BY `table_name`
+      LIMIT 1;
+
+      SET @migracion_erp_sql = CONCAT(
+        'DELETE FROM `', REPLACE(v_table, '`', '``'), '`'
+      );
+      PREPARE migracion_erp_stmt FROM @migracion_erp_sql;
+      EXECUTE migracion_erp_stmt;
+      SET v_deleted = ROW_COUNT();
+      DEALLOCATE PREPARE migracion_erp_stmt;
+
+      UPDATE `_migracion_erp_limpieza`
+      SET `procesada` = 1, `filas_eliminadas` = v_deleted
+      WHERE `table_name` = v_table;
+    END IF;
+  END WHILE;
+
+  -- Logs y notificaciones contienen IDs de entidad en texto/campo genérico,
+  -- por eso se limpian por módulo/tipo sin vaciar sus tablas completas.
+  IF EXISTS (SELECT 1 FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'logs') THEN
+    DELETE FROM `logs`
+    WHERE `modulo` IN (
+      'Sitios', 'Proyectos', 'Presupuestos', 'Tareas', 'Cómputos', 'Computos', 'CÃ³mputos',
+      'Listas de Corte', 'Lista de Corte', 'Packing List', 'Pedidos', 'Despachos', 'Egresos',
+      'Compras', 'Facturas de Venta', 'Facturas de Compra', 'Ordenes de Trabajo', 'Orden de Trabajo',
+      'Orden Compra Clientes', 'Ordenes de Compra Clientes', 'Orden de Compra Cliente',
+      'Certificado Avance', 'Certificado de Avance', 'Certificados Maestros', 'Certificado Maestro', 'Sucesos', 'Sucesos Proyecto'
+    ) OR `link` LIKE 'verSitio.php?id=%'
+      OR `link` LIKE 'verProyecto.php?id=%'
+      OR `link` LIKE 'verPresupuesto.php?id=%'
+      OR `link` LIKE 'verTarea.php?id=%'
+      OR `link` LIKE 'verComputo.php?id=%'
+      OR `link` LIKE 'verDespacho.php?id=%'
+      OR `link` LIKE 'verOrdenCompraCliente.php?id=%'
+      OR `link` LIKE 'verFacturaVenta.php?id=%'
+      OR `link` LIKE 'imprimirListaCorte.php?id=%'
+      OR `link` LIKE 'verPackingList.php?id=%'
+      OR `link` LIKE 'verPedidoDirecto.php?id=%'
+      OR `link` LIKE 'verPedido.php?id=%'
+      OR `link` LIKE 'verCompra.php?id=%'
+      OR `link` LIKE 'verOrdenTrabajo.php?id=%'
+      OR `link` LIKE 'verCertificadoMaestro.php?id=%'
+      OR `link` LIKE 'verCertificadoAvance.php?id=%'
+      OR `link` LIKE 'verEgreso.php?id=%';
+    SET v_logs_deleted = ROW_COUNT();
+  END IF;
+  IF EXISTS (SELECT 1 FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'notificaciones') THEN
+    DELETE FROM `notificaciones` WHERE `id_tipo_notificacion` BETWEEN 1 AND 21;
+    SET v_notifications_deleted = ROW_COUNT();
+  END IF;
+
+  -- DELETE conserva el contador; reiniciar solo tablas con AUTO_INCREMENT.
+  UPDATE `_migracion_erp_limpieza` SET `procesada` = 0;
+  SET v_pending = 1;
+  WHILE v_pending > 0 DO
+    SELECT COUNT(*) INTO v_pending
+    FROM `_migracion_erp_limpieza`
+    WHERE `procesada` = 0;
+
+    IF v_pending > 0 THEN
+      SELECT `table_name` INTO v_table
+      FROM `_migracion_erp_limpieza`
+      WHERE `procesada` = 0
+      ORDER BY `table_name`
+      LIMIT 1;
+
+      SELECT COUNT(*) INTO v_auto_increment
+      FROM `INFORMATION_SCHEMA`.`COLUMNS`
+      WHERE `TABLE_SCHEMA` = DATABASE()
+        AND `TABLE_NAME` = v_table
+        AND `EXTRA` LIKE '%auto_increment%';
+
+      IF v_auto_increment > 0 THEN
+        SET @migracion_erp_sql = CONCAT(
+          'ALTER TABLE `', REPLACE(v_table, '`', '``'), '` AUTO_INCREMENT = 1'
+        );
+        PREPARE migracion_erp_stmt FROM @migracion_erp_sql;
+        EXECUTE migracion_erp_stmt;
+        DEALLOCATE PREPARE migracion_erp_stmt;
+      END IF;
+
+      UPDATE `_migracion_erp_limpieza`
+      SET `procesada` = 1
+      WHERE `table_name` = v_table;
+    END IF;
+  END WHILE;
+
+  SET FOREIGN_KEY_CHECKS = 1;
+  SELECT `table_name`, `filas_eliminadas`, 'vaciada; AUTO_INCREMENT reiniciado si correspondía' AS `resultado`
+  FROM `_migracion_erp_limpieza`
+  UNION ALL SELECT 'logs relacionados', v_logs_deleted, 'borrados por módulo/enlace'
+  UNION ALL SELECT 'notificaciones relacionadas', v_notifications_deleted, 'borradas por tipo 1-21'
+  ORDER BY `table_name`;
+  DROP TEMPORARY TABLE `_migracion_erp_limpieza`;
+  DROP TEMPORARY TABLE `_migracion_erp_candidatas`;
+END$$
+DELIMITER ;
+
+-- Revisar la lista con CALL limpiar_migracion_erp(0). Luego del backup y
+-- aprobación del alcance, ejecutar CALL limpiar_migracion_erp(1).
+-- Ejecutar --probar sobre las tablas vacías. Después del ROLLBACK, volver a
+-- ejecutar CALL limpiar_migracion_erp(1) antes de confirmar: el ROLLBACK no
+-- necesariamente revierte los contadores AUTO_INCREMENT consumidos por la prueba.
+-- El proceso es irreversible; si se interrumpe, restaurar el backup antes de migrar.
+-- Ejecutar --confirmar en mantenimiento y al terminar limpiar el auxiliar:
+-- DROP PROCEDURE IF EXISTS `limpiar_migracion_erp`;

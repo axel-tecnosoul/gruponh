@@ -35,7 +35,7 @@ if (!empty($_POST)) {
   if(isset($_POST["btn1"])){
     //modificamos el presupuesto
 	
-    $sql = "select nro, adjudicado,fecha_hora_alta,cliente_origen FROM `presupuestos` where id = ?";
+    $sql = "select nro, id_empresa, adjudicado,fecha_hora_alta,cliente_origen FROM `presupuestos` where id = ?";
     $q = $pdo->prepare($sql);
     $q->execute([$id]);
     $dataC = $q->fetch(PDO::FETCH_ASSOC);
@@ -44,9 +44,9 @@ if (!empty($_POST)) {
     $adjudicado = $dataC['adjudicado'];
     $fecha_hora_alta = $dataC['fecha_hora_alta'];
   
-    $sql = "UPDATE presupuestos set id_empresa = ?, fecha = ?, id_cuenta = ?, solicitante = ?, referencia = ?, descripcion = ?, id_moneda = ?, monto = ?, adjudicado = ?, observaciones = ?, id_usuario = ?, es_marco = ?, id_linea_negocio = ? where id = ?";
+    $sql = "UPDATE presupuestos set fecha = ?, id_cuenta = ?, solicitante = ?, referencia = ?, descripcion = ?, id_moneda = ?, monto = ?, adjudicado = ?, observaciones = ?, id_usuario = ?, es_marco = ?, id_linea_negocio = ? where id = ?";
     $q = $pdo->prepare($sql);
-    $q->execute([$_POST['id_empresa'],$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$_GET['id']]);
+    $q->execute([$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$_GET['id']]);
 
     if ($modoDebug==1) {
       $q->debugDumpParams();
@@ -66,21 +66,23 @@ if (!empty($_POST)) {
 
   }else{
     //creamos una revision
-	  $nro_revision=$_POST["revision"];
-    $nuevo_nro_revision=$nro_revision+1;
-	
-    $sql = "SELECT nro, adjudicado,fecha_hora_alta,cliente_origen FROM `presupuestos` where id = ?";
+    $sql = "SELECT nro, id_empresa, adjudicado,fecha_hora_alta,cliente_origen FROM `presupuestos` where id = ?";
     $q = $pdo->prepare($sql);
     $q->execute([$id]);
     $dataC = $q->fetch(PDO::FETCH_ASSOC);
     
     $nro = $dataC['nro'];
+    $idEmpresaPresupuesto = (int)$dataC['id_empresa'];
     $adjudicado = $dataC['adjudicado'];
     $fecha_hora_alta = $dataC['fecha_hora_alta'];
+    $sql = "SELECT COALESCE(MAX(nro_revision), -1) + 1 FROM presupuestos WHERE id_empresa = ? AND nro = ?";
+    $q = $pdo->prepare($sql);
+    $q->execute([$idEmpresaPresupuesto, $nro]);
+    $nuevo_nro_revision = (int)$q->fetchColumn();
 
     $sql = "INSERT INTO `presupuestos` (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `comentarios_revision`, `fecha_hora_revision`, `cliente_origen`) values (?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,now(),?)";
     $q = $pdo->prepare($sql);
-    $q->execute([$nro,$_POST['id_empresa'],$nuevo_nro_revision,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$fecha_hora_alta,$_POST['comentarios_revision'],$dataC['cliente_origen'] ?? null]);
+    $q->execute([$nro,$idEmpresaPresupuesto,$nuevo_nro_revision,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$fecha_hora_alta,$_POST['comentarios_revision'],$dataC['cliente_origen'] ?? null]);
     
     $idNuevoPresupuesto = $pdo->lastInsertId();
     
@@ -225,22 +227,17 @@ if (!empty($_POST)) {
                             <input type="hidden" name="revision" value="<?=$_GET["revision"]?>">
                             <label class="col-sm-3 col-form-label">Empresa(*)</label>
                             <div class="col-sm-9">
-                              <select name="id_empresa" id="id_empresa" class="js-example-basic-single col-sm-12" autofocus required="required">
-                                <option value="">Seleccione...</option><?php
+                                <?php
+                                $idEmpresaRevision = (int)($data['id_empresa'] ?? 0);
                                 $pdo = Database::connect();
                                 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                                $sqlZon = "SELECT id, empresa FROM empresas WHERE 1";
-                                $q = $pdo->prepare($sqlZon);
-                                $q->execute();
-                                while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-                                  echo "<option value='".$fila['id']."'";
-                                  if ($fila['id'] == $data['id_empresa']) {
-                                    echo " selected ";
-                                  }
-                                  echo ">".$fila['empresa']."</option>";
-                                }
-                                Database::disconnect();?>
-                              </select>
+                                $q = $pdo->prepare('SELECT `empresa` FROM `empresas` WHERE `id` = ?');
+                                $q->execute([$idEmpresaRevision]);
+                                $empresaRevision = (string)($q->fetchColumn() ?: '');
+                                Database::disconnect();
+                                ?>
+                                <input type="hidden" name="id_empresa" value="<?=htmlspecialchars((string)$idEmpresaRevision, ENT_QUOTES, 'UTF-8')?>">
+                                <p class="form-control-plaintext mb-0"><?=htmlspecialchars($empresaRevision, ENT_QUOTES, 'UTF-8')?> <span class="text-muted">(se conserva en la revisión)</span></p>
                             </div>
                           </div>
                           <div class="form-group row">
@@ -385,9 +382,9 @@ if (!empty($_POST)) {
                       <div class="col-sm-9 offset-sm-3">
 						<?php
 						$ultimaRevision = 0;
-						$sql2 = "SELECT max(nro_revision) ultimaRevision FROM presupuestos WHERE nro = ? ";
+						$sql2 = "SELECT max(nro_revision) ultimaRevision FROM presupuestos WHERE id_empresa = ? AND nro = ? ";
 						$q2 = $pdo->prepare($sql2);
-						$q2->execute([$data['nro']]);
+						$q2->execute([$data['id_empresa'], $data['nro']]);
 						$data2 = $q2->fetch(PDO::FETCH_ASSOC);
 						$ultimaRevision = $data2['ultimaRevision'];
 						if ($data['nro_revision'] == $ultimaRevision) {

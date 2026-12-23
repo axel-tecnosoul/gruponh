@@ -1,13 +1,13 @@
 # Simulación de resultado de migración
 
-**Estado:** demostración, no es una migración ejecutada. Los valores de origen ilustran filas reales de los Excel; los IDs de destino autoincrementales se muestran como pendientes porque no se escribió en la base.
+**Estado:** demostración, no es una migración ejecutada. Los valores de origen ilustran filas reales de los Excel; los IDs de destino autoincrementales se muestran como pendientes porque no se escribió en la base. Las tablas destino y sus dependencias deben vaciarse manualmente con respaldo antes de importar; el migrador no las borra.
 
 ## Reglas que explican los IDs
 
 - La hoja **NHC** corresponde a `empresas.id = 1`; **NHNET**, a `empresas.id = 2`.
 - Los IDs de origen se interpretan dentro de su Excel y hoja. Por eso `IdTipoTarea = 1` no significa lo mismo en NHC y NHNET.
 - Las claves primarias nuevas (`id`) las genera la base. Las equivalencias usan el ID de origen, la entidad y la empresa/hoja.
-- Los IDs de cuentas se copian tal cual, sin comprobar si existen; si el valor de origen es `NULL`, se conserva como `NULL`.
+- Las referencias a cuentas actuales se traducen con `cuentas_origen`, usando `id_empresa` y `id_cuenta_antiguo` o `datos_originales.IdCuenta` para obtener `id_cuenta`. Si no hay equivalencia, la relación queda `NULL`, el registro se conserva y se registra un aviso; las equivalencias ambiguas bloquean. `IdClienteHistorico` se conserva como valor histórico y no se traduce.
 - Las continuaciones de texto se agregan al registro ancla; no se convierten en registros nuevos.
 
 ## Muestras por Excel
@@ -25,8 +25,8 @@
 | Adjudicado | `True` → verdadero |
 | Observaciones | `NULL` |
 | IdCliente | `NULL` → `id_cuenta = NULL` |
-| IdMoneda | `1` → `monedas.id = 1` (`U$S`, según el catálogo actual) |
-| Emisor | Conservar el texto original; buscar usuario por nombre y usar `id 29` si no hay coincidencia única |
+| IdMoneda | `1` → `monedas.id = 2` (`U$S`, según el catálogo actual) |
+| Emisor | Conservar el texto original; buscar usuario por nombre y usar `Desconocido` si no hay coincidencia única. Si no existe, se crea inactivo dentro de la transacción |
 | id_empresa | `1`, derivado de la hoja NHC |
 | id | No se toma del Excel; lo genera la base |
 
@@ -106,6 +106,6 @@ El Excel no trae una columna literal `Observaciones`; el texto destino se forma 
 
 - Registros mostrados: 4; todos son ejemplos de trazabilidad, no confirmaciones de inserción.
 - IDs destino autoincrementales: pendientes de ejecución.
-- Claves de cuentas: se copiarían sin validar existencia; los `NULL` de origen se conservarían como `NULL`.
+- Claves de cuentas actuales: se resuelven mediante `cuentas_origen` por empresa e ID antiguo, incluyendo el ID dentro de `datos_originales.IdCuenta`; una equivalencia faltante deja la relación `NULL` con aviso, una equivalencia ambigua es bloqueante y los `NULL` de origen se conservan. Los IDs de `IdClienteHistorico` se guardan como referencia histórica sin traducir.
 - Log final: solo incidencias, claves de origen y cantidades de `NULL`; no una copia completa de todos los registros.
 - Base de datos modificada: **no**.

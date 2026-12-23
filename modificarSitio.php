@@ -21,6 +21,9 @@
         // insert data
         $pdo = Database::connect();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+		$empresaActualQuery = $pdo->prepare('SELECT `id_empresa` FROM `sitios` WHERE `id` = ?');
+		$empresaActualQuery->execute([$id]);
+		$idEmpresaActual = (int)$empresaActualQuery->fetchColumn();
 		
 		if (empty($_POST['id_tipo_montaje'])) {
 			$_POST['id_tipo_montaje'] = null;
@@ -34,9 +37,9 @@
 		if ($nombreSitio === "") {
 			$errorNombre = "Debe ingresar un Nombre de Sitio.";
 		} else {
-			$sqlDup = "SELECT COUNT(*) FROM sitios WHERE nro_subsitio = 0 AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND id <> ?";
-			$qDup = $pdo->prepare($sqlDup);
-			$qDup->execute([$nombreSitio, $id]);
+		$sqlDup = "SELECT COUNT(*) FROM sitios WHERE nro_subsitio = 0 AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND id <> ?";
+		$qDup = $pdo->prepare($sqlDup);
+		$qDup->execute([$nombreSitio, $id]);
 			if ($qDup->fetchColumn() > 0) {
 				$errorNombre = "Ya existe un sitio con el nombre ingresado.";
 			}
@@ -44,9 +47,9 @@
 
 		if (empty($errorNombre)) {
 
-		$sql = "UPDATE `sitios` set `nombre` = ?, id_cuenta_duenio = ?, `direccion` = ?, `latitud` = ?, `longitud` = ?, `observaciones` = ?, `id_pais` = ?, `id_empresa` = ?, `id_provincia` = ?, `id_localidad` = ?, `id_tipo_estructura` = ?, `altura` = ?, `ancho_cara` = ?, `peso_estructura` = ?, `id_tipo_montaje` = ?, `paso` = ?, `beta` = ?, `rugosidad` = ? where id = ?";
+		$sql = "UPDATE `sitios` set `nombre` = ?, id_cuenta_duenio = ?, `direccion` = ?, `latitud` = ?, `longitud` = ?, `observaciones` = ?, `id_pais` = ?, `id_provincia` = ?, `id_localidad` = ?, `id_tipo_estructura` = ?, `altura` = ?, `ancho_cara` = ?, `peso_estructura` = ?, `id_tipo_montaje` = ?, `paso` = ?, `beta` = ?, `rugosidad` = ? where id = ?";
         $q = $pdo->prepare($sql);
-        $q->execute([$_POST['nombre'],$_POST['id_cuenta_duenio'],$_POST['direccion'],$_POST['latitud'],$_POST['longitud'],$_POST['observaciones'],$_POST['id_pais'],$_POST['id_empresa'],$_POST['id_provincia'],$_POST['id_localidad'],$_POST['id_tipo_estructura'],$_POST['altura'],$_POST['ancho_cara'],$_POST['peso_estructura'],$_POST['id_tipo_montaje'],$_POST['paso'],$_POST['beta'],$_POST['rugosidad'],$_GET['id']]);
+        $q->execute([$_POST['nombre'],$_POST['id_cuenta_duenio'],$_POST['direccion'],$_POST['latitud'],$_POST['longitud'],$_POST['observaciones'],$_POST['id_pais'],$_POST['id_provincia'],$_POST['id_localidad'],$_POST['id_tipo_estructura'],$_POST['altura'],$_POST['ancho_cara'],$_POST['peso_estructura'],$_POST['id_tipo_montaje'],$_POST['paso'],$_POST['beta'],$_POST['rugosidad'],$_GET['id']]);
 
 		$sql = "INSERT INTO logs(`fecha_hora`, `id_usuario`, `detalle_accion`,`modulo`,link) VALUES (now(),?,'Modificación de sitio','Sitios','verSitio.php?id=$id')";
 		$q = $pdo->prepare($sql);
@@ -61,6 +64,8 @@
 		if (!empty($errorNombre)) {
 			// Vuelve a mostrar el formulario con los datos ingresados
 			$data = $_POST;
+			$data['id_empresa'] = $idEmpresaActual;
+			Database::disconnect();
 		}
     } else {
         $pdo = Database::connect();
@@ -109,29 +114,21 @@
 					<?php } ?>
                       <div class="row">
                         <div class="col">
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Empresa(*)</label>
-							<div class="col-sm-9">
-							<select name="id_empresa" id="id_empresa" class="js-example-basic-single col-sm-12" required="required">
-							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-							$sqlZon = "SELECT `id`, `empresa` FROM `empresas` WHERE 1";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['id']."'";
-								if ($fila['id'] == $data['id_empresa']) {
-									echo " selected ";
-								}
-								echo ">".$fila['empresa']."</option>";
-							}
-							Database::disconnect();
-							?>
-							</select>
-							</div>
-							</div>
+			<div class="form-group row">
+			<label class="col-sm-3 col-form-label">Empresa(*)</label>
+			<div class="col-sm-9">
+			<?php
+			$idEmpresaActual = (int)($data['id_empresa'] ?? 0);
+			$pdo = Database::connect();
+			$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+			$companyQuery = $pdo->prepare('SELECT `empresa` FROM `empresas` WHERE `id` = ?');
+			$companyQuery->execute([$idEmpresaActual]);
+			$empresaActual = (string)($companyQuery->fetchColumn() ?: '');
+			Database::disconnect();
+			?>
+			<p class="form-control-plaintext mb-0"><?=htmlspecialchars($empresaActual, ENT_QUOTES, 'UTF-8')?> <span class="text-muted">(no modificable)</span></p>
+			</div>
+			</div>
 							<?php
 							// Valor inicial del campo Nombre Sitio: datos del sitio o re-render con error
 							$nombreSitioPreset = isset($data['nombre']) ? $data['nombre'] : "";

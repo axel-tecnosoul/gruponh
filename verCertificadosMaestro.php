@@ -58,11 +58,11 @@ $q = $pdo->prepare($sql);
 $q->execute();
 $unidades_medida = $q->fetchAll(PDO::FETCH_ASSOC);
 
-$sql = "SELECT p.id, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre FROM proyectos p INNER JOIN sitios s ON s.id = p.id_sitio WHERE p.anulado = 0";
+$sql = "SELECT p.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre FROM proyectos p INNER JOIN sitios s ON s.id = p.id_sitio INNER JOIN empresas e ON e.id = s.id_empresa WHERE p.anulado = 0";
 $q = $pdo->prepare($sql);
 $q->execute();
 while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-  $proyectos_map[(int) $fila['id']] = $fila['nro_sitio'] . '-' . $fila['nro_subsitio'] . '-' . $fila['nro'] . ': ' . $fila['nombre'];
+  $proyectos_map[(int) $fila['id']] = $fila['empresa'] . ' | ' . $fila['nro_sitio'] . '-' . $fila['nro_subsitio'] . '-' . $fila['nro'] . ': ' . $fila['nombre'];
 }
 
 $sql = "SELECT aperturado, lote, modo_generacion, id_proyecto, COALESCE(MAX(monto_base_occ),0) AS monto_base_occ, COALESCE(SUM(subtotal),0) AS subtotal_lote, COUNT(*) AS cantidad_filas FROM certificados_maestros_detalles WHERE id_certificado_maestro = ? AND aperturado IS NOT NULL AND aperturado <> '' AND modo_generacion IN ('agrupar','separar') GROUP BY aperturado, lote, modo_generacion, id_proyecto ORDER BY MAX(id) DESC";

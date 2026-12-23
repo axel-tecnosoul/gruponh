@@ -84,12 +84,21 @@ if (!empty($_POST)) {
       $_POST['id_cuenta'] = $idNuevaCuenta;
     }
 
-    $sql = "INSERT INTO presupuestos (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `cliente_origen`) VALUES (0,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,now(),?)";
+    $idEmpresaPresupuesto = (int)($_POST['id_empresa'] ?? 0);
+    $empresaLock = $pdo->prepare('SELECT `id` FROM `empresas` WHERE `id` = ? FOR UPDATE');
+    $empresaLock->execute([$idEmpresaPresupuesto]);
+    if ($empresaLock->fetchColumn() === false) {
+      throw new RuntimeException('Seleccione una empresa válida para el presupuesto.');
+    }
+    $nextBudgetNumber = $pdo->prepare('SELECT COALESCE(MAX(`nro`), 0) + 1 FROM `presupuestos` WHERE `id_empresa` = ?');
+    $nextBudgetNumber->execute([$idEmpresaPresupuesto]);
+    $nroPresupuesto = (int)$nextBudgetNumber->fetchColumn();
+
+    $sql = "INSERT INTO presupuestos (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `cliente_origen`) VALUES (?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,now(),?)";
     $q = $pdo->prepare($sql);
-    $q->execute([$_POST['id_empresa'],$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$clienteOrigen !== '' ? $clienteOrigen : null]);
+    $q->execute([$nroPresupuesto,$idEmpresaPresupuesto,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$clienteOrigen !== '' ? $clienteOrigen : null]);
 
     $id = (int) $pdo->lastInsertId();
-    $pdo->prepare("UPDATE presupuestos SET `nro` = ? WHERE id = ?")->execute([$id, $id]);
 
     if ($sourceId !== null) {
       $sql = "INSERT INTO presupuestos_detalle (id_presupuesto, detalle, cantidad, id_unidad_medida, costo, precio) SELECT ?, detalle, cantidad, id_unidad_medida, costo, precio FROM presupuestos_detalle WHERE id_presupuesto = ?";
@@ -105,49 +114,76 @@ if (!empty($_POST)) {
     $pdo->commit();
   } elseif(isset($_POST["btn1"])){
     //modificamos el presupuesto
-	
-	$sql = "select nro, adjudicado,fecha_hora_alta FROM `presupuestos` where id = ?";
-	$q = $pdo->prepare($sql);
-	$q->execute([$id]);
-	$dataC = $q->fetch(PDO::FETCH_ASSOC);
-	
-	$nro = $dataC['nro'];
-	$adjudicado = $dataC['adjudicado'];
-	$fecha_hora_alta = $dataC['fecha_hora_alta'];
-  
-    $sql = "UPDATE presupuestos set id_empresa = ?, fecha = ?, id_cuenta = ?, solicitante = ?, referencia = ?, descripcion = ?, id_moneda = ?, monto = ?, adjudicado = ?, observaciones = ?, certificacion = ?, forma_pago = ?, plazo_entrega_dias = ?, validez_oferta_dias = ?, id_usuario = ?, es_marco = ?, id_linea_negocio = ? where id = ?";
-    $q = $pdo->prepare($sql);
-    $q->execute([$_POST['id_empresa'],$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$_GET['id']]);
+	$pdo->beginTransaction();
+	try {
+		$sql = 'SELECT `nro`, `id_empresa`, `adjudicado`, `fecha_hora_alta` FROM `presupuestos` WHERE `id` = ? FOR UPDATE';
+		$q = $pdo->prepare($sql);
+		$q->execute([$id]);
+		$dataC = $q->fetch(PDO::FETCH_ASSOC);
+		if (!$dataC) throw new RuntimeException('No se encontró el presupuesto.');
 
-    if ($modoDebug==1) {
-      $q->debugDumpParams();
-      echo "<br><br>Afe: ".$q->rowCount();
-      echo "<br><br>";
-    }
-    
-    $sql = "INSERT INTO logs(fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Modificacion de presupuesto','Presupuestos','verPresupuesto.php?id=$id')";
-    $q = $pdo->prepare($sql);
-    $q->execute(array($_SESSION['user']['id']));
+		$idEmpresaAnterior = (int)$dataC['id_empresa'];
+		$idEmpresaNueva = (int)($_POST['id_empresa'] ?? 0);
+		$nro = (int)$dataC['nro'];
+		$adjudicado = $dataC['adjudicado'];
+		$fecha_hora_alta = $dataC['fecha_hora_alta'];
 
-    if ($modoDebug==1) {
-      $q->debugDumpParams();
-      echo "<br><br>Afe: ".$q->rowCount();
-      echo "<br><br>";
-    }
+		$companyLocks = $pdo->prepare('SELECT `id` FROM `empresas` WHERE `id` IN (?, ?) ORDER BY `id` FOR UPDATE');
+		$companyLocks->execute([$idEmpresaAnterior, $idEmpresaNueva]);
+		$lockedCompanies = array_map('intval', $companyLocks->fetchAll(PDO::FETCH_COLUMN));
+		if (!in_array($idEmpresaNueva, $lockedCompanies, true)) throw new RuntimeException('Seleccione una empresa válida.');
+
+		if ($idEmpresaNueva !== $idEmpresaAnterior) {
+			$nextNumber = $pdo->prepare('SELECT COALESCE(MAX(`nro`), 0) + 1 FROM `presupuestos` WHERE `id_empresa` = ?');
+			$nextNumber->execute([$idEmpresaNueva]);
+			$nro = (int)$nextNumber->fetchColumn();
+
+			$moveSeries = $pdo->prepare('UPDATE `presupuestos` SET `id_empresa` = ?, `nro` = ? WHERE `id_empresa` = ? AND `nro` = ?');
+			$moveSeries->execute([$idEmpresaNueva, $nro, $idEmpresaAnterior, (int)$dataC['nro']]);
+			$moveRevisionAudit = $pdo->prepare(
+				'UPDATE `presupuestos_revisiones` pr
+				 INNER JOIN `presupuestos` p ON p.`id` = pr.`id_presupuesto`
+				 SET pr.`id_empresa` = ?
+				 WHERE p.`id_empresa` = ? AND p.`nro` = ?'
+			);
+			$moveRevisionAudit->execute([$idEmpresaNueva, $idEmpresaNueva, $nro]);
+		}
+
+		$sql = 'UPDATE `presupuestos` SET `id_empresa` = ?, `fecha` = ?, `id_cuenta` = ?, `solicitante` = ?, `referencia` = ?, `descripcion` = ?, `id_moneda` = ?, `monto` = ?, `adjudicado` = ?, `observaciones` = ?, `certificacion` = ?, `forma_pago` = ?, `plazo_entrega_dias` = ?, `validez_oferta_dias` = ?, `id_usuario` = ?, `es_marco` = ?, `id_linea_negocio` = ? WHERE `id` = ?';
+		$q = $pdo->prepare($sql);
+		$q->execute([$idEmpresaNueva,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$_GET['id']]);
+
+		$sql = "INSERT INTO `logs` (`fecha_hora`, `id_usuario`, `detalle_accion`, `modulo`, `link`) VALUES (NOW(), ?, 'Modificacion de presupuesto', 'Presupuestos', ?)";
+		$q = $pdo->prepare($sql);
+		$q->execute([$_SESSION['user']['id'], 'verPresupuesto.php?id=' . $id]);
+		$pdo->commit();
+	} catch (Throwable $exception) {
+		if ($pdo->inTransaction()) $pdo->rollBack();
+		Database::disconnect();
+		http_response_code(400);
+		exit('No se pudo modificar el presupuesto: ' . htmlspecialchars($exception->getMessage(), ENT_QUOTES, 'UTF-8'));
+	}
 
   }else{
     //creamos una revision
-	$nro_revision=$_POST["revision"];
-    $nuevo_nro_revision=$nro_revision+1;
-	
-	$sql = "select nro, adjudicado, fecha_hora_alta, certificacion, forma_pago, plazo_entrega_dias, validez_oferta_dias, cliente_origen FROM `presupuestos` where id = ?";
-	$q = $pdo->prepare($sql);
-	$q->execute([$id]);
-	$dataC = $q->fetch(PDO::FETCH_ASSOC);
-	
-	$nro = $dataC['nro'];
-	$adjudicado = $dataC['adjudicado'];
-	$fecha_hora_alta = $dataC['fecha_hora_alta'];
+	$pdo->beginTransaction();
+	try {
+		$sql = 'SELECT `nro`, `id_empresa`, `adjudicado`, `fecha_hora_alta`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `cliente_origen` FROM `presupuestos` WHERE `id` = ? FOR UPDATE';
+		$q = $pdo->prepare($sql);
+		$q->execute([$id]);
+		$dataC = $q->fetch(PDO::FETCH_ASSOC);
+		if (!$dataC) throw new RuntimeException('No se encontró el presupuesto para generar la revisión.');
+
+		$nro = (int)$dataC['nro'];
+		$idEmpresaPresupuesto = (int)$dataC['id_empresa'];
+		$adjudicado = $dataC['adjudicado'];
+		$fecha_hora_alta = $dataC['fecha_hora_alta'];
+		$empresaLock = $pdo->prepare('SELECT `id` FROM `empresas` WHERE `id` = ? FOR UPDATE');
+		$empresaLock->execute([$idEmpresaPresupuesto]);
+		if ($empresaLock->fetchColumn() === false) throw new RuntimeException('No se encontró la empresa del presupuesto.');
+		$nextRevision = $pdo->prepare('SELECT COALESCE(MAX(`nro_revision`), -1) + 1 FROM `presupuestos` WHERE `id_empresa` = ? AND `nro` = ?');
+		$nextRevision->execute([$idEmpresaPresupuesto, $nro]);
+		$nuevo_nro_revision = (int)$nextRevision->fetchColumn();
 
 	if (!array_key_exists('certificacion', $_POST)) {
 		$certificacion = (string) ($dataC['certificacion'] ?? '');
@@ -165,9 +201,9 @@ if (!empty($_POST)) {
 		$clienteOrigen = trim((string)($dataC['cliente_origen'] ?? ''));
 	}
 
-	$sql = "insert into `presupuestos` (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `comentarios_revision`, `fecha_hora_revision`, `cliente_origen`) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,now(),?)";
-	$q = $pdo->prepare($sql);
-	$q->execute([$nro,$_POST['id_empresa'],$nuevo_nro_revision,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$fecha_hora_alta,$_POST['comentarios_revision'],$clienteOrigen !== '' ? $clienteOrigen : null]);
+		$sql = "INSERT INTO `presupuestos` (`nro`, `id_empresa`, `nro_revision`, `fecha`, `id_cuenta`, `solicitante`, `referencia`, `descripcion`, `id_moneda`, `monto`, `adjudicado`, `observaciones`, `certificacion`, `forma_pago`, `plazo_entrega_dias`, `validez_oferta_dias`, `id_usuario`, `anulado`, `es_marco`, `id_linea_negocio`, `fecha_hora_alta`, `comentarios_revision`, `fecha_hora_revision`, `cliente_origen`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,NOW(),?)";
+		$q = $pdo->prepare($sql);
+		$q->execute([$nro,$idEmpresaPresupuesto,$nuevo_nro_revision,$_POST['fecha'],$_POST['id_cuenta'],$_POST['solicitante'],$_POST['referencia'],$_POST['descripcion'],$_POST['id_moneda'],$_POST['monto'],$_POST['adjudicado'],$_POST['observaciones'],$certificacion,$formaPago,$plazoEntregaDias,$validezOfertaDias,$_SESSION['user']['id'],$_POST['es_marco'],$_POST['id_linea_negocio'],$fecha_hora_alta,$_POST['comentarios_revision'],$clienteOrigen !== '' ? $clienteOrigen : null]);
 	
 	$idNuevoPresupuesto = $pdo->lastInsertId();
 	
@@ -179,11 +215,18 @@ if (!empty($_POST)) {
     }
 
 
-    $sql = "INSERT INTO logs(fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Revisión de presupuesto','Presupuestos','verPresupuesto.php?id=$idNuevoPresupuesto')";
-    $q = $pdo->prepare($sql);
-    $q->execute(array($_SESSION['user']['id']));
+		$sql = "INSERT INTO `logs` (`fecha_hora`, `id_usuario`, `detalle_accion`, `modulo`, `link`) VALUES (NOW(), ?, 'Revisión de presupuesto', 'Presupuestos', ?)";
+		$q = $pdo->prepare($sql);
+		$q->execute([$_SESSION['user']['id'], 'verPresupuesto.php?id=' . $idNuevoPresupuesto]);
 
-    $id=$idNuevoPresupuesto;
+		$id = $idNuevoPresupuesto;
+		$pdo->commit();
+	} catch (Throwable $exception) {
+		if ($pdo->inTransaction()) $pdo->rollBack();
+		Database::disconnect();
+		http_response_code(400);
+		exit('No se pudo crear la revisión del presupuesto: ' . htmlspecialchars($exception->getMessage(), ENT_QUOTES, 'UTF-8'));
+	}
   }
   
   if ($adjudicado == 0 && $_POST['adjudicado'] == 1) {
@@ -518,9 +561,9 @@ if (!empty($_POST)) {
                         <?php if ($isCreate): ?>
                           <button type="submit" class="btn btn-primary">Crear</button>
                         <?php elseif (!$soloLectura):
-                          $sql2 = "SELECT max(nro_revision) ultimaRevision FROM presupuestos WHERE nro = ?";
-                          $q2 = $pdo->prepare($sql2);
-                          $q2->execute([$data['nro']]);
+                           $sql2 = "SELECT max(nro_revision) ultimaRevision FROM presupuestos WHERE id_empresa = ? AND nro = ?";
+                           $q2 = $pdo->prepare($sql2);
+                           $q2->execute([$data['id_empresa'], $data['nro']]);
                           $data2 = $q2->fetch(PDO::FETCH_ASSOC);
                           if ((int) $data['nro_revision'] === (int) $data2['ultimaRevision']): ?>
                             <button type="submit" value="1" name="btn1" class="btn btn-primary">Modificar</button>

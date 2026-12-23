@@ -154,12 +154,12 @@
 							<?php
 							$pdo = Database::connect();
 							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-							$sqlZon = "SELECT p.nro, p.nro_revision, date_format(p.fecha,'%Y') anio,c.nombre,p.descripcion,m.moneda,p.monto,p.id FROM presupuestos p inner join cuentas c on c.id = p.id_cuenta inner join monedas m on m.id = p.id_moneda WHERE p.anulado = 0 ";
+                            $sqlZon = "SELECT p.nro, p.id_empresa, e.empresa, p.nro_revision, date_format(p.fecha,'%Y') anio,c.nombre,p.descripcion,m.moneda,p.monto,p.id FROM presupuestos p inner join empresas e on e.id = p.id_empresa inner join cuentas c on c.id = p.id_cuenta inner join monedas m on m.id = p.id_moneda WHERE p.anulado = 0 ";
 							$q = $pdo->prepare($sqlZon);
 							$q->execute();
 							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
 								echo "<option value='".$fila['id']."'";
-								echo ">".$fila['nro'].' / '.$fila['nro_revision'].' - '.$fila['nombre'].' - '.$fila['descripcion'].' - '.$fila['moneda'].number_format($fila['monto'],2)."</option>";
+								echo ">".$fila['empresa'].' | '.$fila['nro'].' / '.$fila['nro_revision'].' - '.$fila['nombre'].' - '.$fila['descripcion'].' - '.$fila['moneda'].number_format($fila['monto'],2)."</option>";
 							}
 							Database::disconnect();
 							?>

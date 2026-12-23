@@ -65,7 +65,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array(($_POST['accion'] ?? ''), 
     $mode = (string)$_POST['accion'];
     if (in_array($mode, ['probar', 'confirmar'], true) && !$schemaReady) {
         $schemaDetail = $schemaIssues !== [] ? implode(', ', $schemaIssues) : $schemaCheckError;
-        $error = 'No se inició la migración: la base destino no está preparada. Revise y aplique manualmente la sección ERP de consultas.sql con un respaldo previo. ' . $schemaDetail;
+        $error = 'No se inició la migración: faltan requisitos del esquema ERP o el diccionario cuentas_origen. Revise consultas.sql y confirme que el migrador de cuentas se haya ejecutado. ' . $schemaDetail;
     } else {
         $jobId = bin2hex(random_bytes(16));
         $salida = $logDir . DIRECTORY_SEPARATOR . 'consola_' . $jobId . '.txt';
@@ -156,7 +156,7 @@ if (isset($_GET['estado'])) {
 </head>
 <body>
   <h1>Migración ERP</h1>
-  <p class="note">Validar no escribe. Probar abre una transacción, elimina los datos destino y termina con ROLLBACK. Confirmar elimina los datos actuales de sitios, proyectos, presupuestos y tareas, carga los registros del ERP y requiere haber revisado previamente el mapeo y el resumen.</p>
+  <p class="note">Validar no escribe. Probar requiere las tablas ERP y dependencias vacías, inserta dentro de una transacción y termina con ROLLBACK. Confirmar importa los registros y hace COMMIT; el migrador no vacía tablas. Haga backup y ejecute la limpieza manual de <code>consultas.sql</code>. Si corre Probar después de limpiar, repita la limpieza antes de Confirmar para reiniciar los autoincrementos consumidos por la prueba.</p>
   <p class="links">
     <a href="migrar_erp_resultados.php">Resultados e historial de migraciones</a>
     <a href="migrar_erp_previsualizacion.php">Vista previa de tablas destino</a>
@@ -167,7 +167,7 @@ if (isset($_GET['estado'])) {
     <div class="alert alert-danger">
       <strong>La base destino no está preparada para importar.</strong>
       <?php if ($schemaIssues !== []): ?>
-        <p class="mb-1 mt-2">Faltan estos cambios de esquema de la sección ERP de <code>consultas.sql</code>:</p>
+        <p class="mb-1 mt-2">Faltan estos requisitos de esquema o equivalencias:</p>
         <ul>
           <?php foreach ($schemaIssues as $issue): ?>
             <li><code><?=htmlspecialchars($issue, ENT_QUOTES, 'UTF-8')?></code></li>
@@ -176,7 +176,7 @@ if (isset($_GET['estado'])) {
       <?php else: ?>
         <p class="mb-1 mt-2">No se pudo comprobar el esquema: <?=htmlspecialchars($schemaCheckError, ENT_QUOTES, 'UTF-8')?></p>
       <?php endif; ?>
-      <p class="mb-0">Realice un respaldo y aplique manualmente las consultas pendientes. Mientras tanto, <strong>Probar con rollback</strong> y <strong>Confirmar migración</strong> quedan bloqueados.</p>
+      <p class="mb-0">Realice un respaldo, aplique manualmente las consultas pendientes y ejecute el migrador de cuentas si falta el diccionario. Mientras tanto, <strong>Probar con rollback</strong> y <strong>Confirmar migración</strong> quedan bloqueados.</p>
     </div>
   <?php else: ?>
     <div class="alert alert-info">Esquema destino verificado. Puede ejecutar la validación, la prueba con rollback o la confirmación.</div>
@@ -193,7 +193,7 @@ if (isset($_GET['estado'])) {
   <script>
     function validarAccion(event) {
       const accion = event.submitter?.value;
-      if (accion === 'confirmar' && !confirm('¿Confirmás la migración real? Esta acción eliminará los datos actuales de sitios, proyectos, presupuestos y tareas y guardará los nuevos registros en la base.')) {
+      if (accion === 'confirmar' && !confirm('¿Confirmás la importación real? El migrador no borra datos y requiere las tablas ERP y dependencias vacías.')) {
         event.preventDefault();
         return false;
       }
@@ -240,7 +240,7 @@ if (isset($_GET['estado'])) {
           if (imp.tablas && typeof imp.tablas === 'object') {
             const tabla = document.createElement('table');
             const cabecera = document.createElement('tr');
-            ['Tabla', 'Eliminados', 'Insertados'].forEach(function (texto) {
+            ['Tabla', 'Insertados'].forEach(function (texto) {
               const th = document.createElement('th');
               th.textContent = texto;
               cabecera.appendChild(th);
@@ -249,7 +249,7 @@ if (isset($_GET['estado'])) {
             Object.keys(imp.tablas).forEach(function (entidad) {
               const datos = imp.tablas[entidad] || {};
               const fila = document.createElement('tr');
-              [entidad, datos.eliminados ?? 0, datos.insertados ?? 0].forEach(function (valor) {
+              [entidad, datos.insertados ?? 0].forEach(function (valor) {
                 const td = document.createElement('td');
                 td.textContent = String(valor);
                 fila.appendChild(td);

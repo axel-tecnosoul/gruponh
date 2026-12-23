@@ -433,9 +433,9 @@ Database::disconnect(); ?>
             <select id="select_tarea_clonar" class="col-sm-12" style="width:100%; margin-top:10px;">
               <option value="">Seleccione una tarea...</option><?php
               $pdo = Database::connect();
-              $sqlT = "SELECT t.id, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre, tt.tipo, t.observaciones FROM tareas t INNER JOIN proyectos p ON p.id = t.id_proyecto INNER JOIN sitios s ON s.id = p.id_sitio INNER JOIN tipos_tarea tt ON tt.id = t.id_tipo_tarea WHERE t.anulado = 0 AND p.anulado = 0 ORDER BY s.nro_sitio, s.nro_subsitio, p.nro, t.id";
+              $sqlT = "SELECT t.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre, tt.tipo, t.observaciones FROM tareas t INNER JOIN proyectos p ON p.id = t.id_proyecto INNER JOIN sitios s ON s.id = p.id_sitio INNER JOIN empresas e ON e.id = s.id_empresa INNER JOIN tipos_tarea tt ON tt.id = t.id_tipo_tarea WHERE t.anulado = 0 AND p.anulado = 0 ORDER BY e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, t.id";
               foreach ($pdo->query($sqlT) as $filaT) {
-                $desc = $filaT['nro_sitio'].'-'.$filaT['nro_subsitio'].'-'.$filaT['nro'].': '.$filaT['nombre'].' / '.$filaT['tipo'].' - '.$filaT['observaciones'];
+                $desc = $filaT['empresa'].' | '.$filaT['nro_sitio'].'-'.$filaT['nro_subsitio'].'-'.$filaT['nro'].': '.$filaT['nombre'].' / '.$filaT['tipo'].' - '.$filaT['observaciones'];
                 echo "<option value='{$filaT['id']}'>".$desc."</option>";
               }
               Database::disconnect();?>

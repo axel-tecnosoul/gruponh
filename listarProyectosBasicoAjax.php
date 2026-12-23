@@ -33,7 +33,8 @@ $fields = [
 	"p.`tags`", 
 	"date_format(p.`fecha_pedido`,'%Y%m%d')", 
 	"date_format(p.`fecha_entrega`,'%Y%m%d')",
-	"p.nro"
+  "p.nro",
+  "emp.empresa"
 ];
 
 $where = ' 1 and p.anulado = 0 ';
@@ -48,7 +49,7 @@ if (!empty($_GET['cliente'])) $where .= " and c.nombre like '%".$_GET['cliente']
 // Buscadores del pie de la tabla: búsqueda global y por columna (serverSide).
 // El índice es el de la columna visible del listado básico.
 $columnasBusqueda = [
-	"concat(s.nro_sitio,' / ',s.nro_subsitio)",  // 0 Sitio/Sub
+  "concat(emp.empresa,' | ',s.nro_sitio,' / ',s.nro_subsitio)",  // 0 Empresa / Sitio/Sub
 	"p.`id`",                                   // 1 Proy (oculta)
 	"p.nro",                                    // 2 Proy
 	"p.nombre",                                 // 3 Nombre
@@ -89,7 +90,7 @@ $adicionales = false;
 $length = $_GET['length'];
 $start = $_GET['start'];
 
-$from=" FROM `proyectos` p inner join lineas_negocio ln on ln.id = p.`id_linea_negocio` inner join tipos_proyecto tp on tp.id = p.`id_tipo_proyecto` inner join estados_proyecto ep on ep.id = p.`id_estado_proyecto` inner join sitios s on s.id = p.id_sitio inner join cuentas c on c.id = p.id_cliente inner join cuentas c2 on c2.id = p.id_gerente ";
+$from=" FROM `proyectos` p inner join lineas_negocio ln on ln.id = p.`id_linea_negocio` inner join tipos_proyecto tp on tp.id = p.`id_tipo_proyecto` inner join estados_proyecto ep on ep.id = p.`id_estado_proyecto` inner join sitios s on s.id = p.id_sitio inner join empresas emp on emp.id = s.id_empresa inner join cuentas c on c.id = p.id_cliente inner join cuentas c2 on c2.id = p.id_gerente ";
 
 $countSql = "SELECT count($fields[0]) as Total $from";
 $countSt = $pdo->query($countSql);
@@ -163,7 +164,7 @@ if ($st) {
 	$pagadoDolares = number_format($pagadoUSD,2);
 		
 	$aContactos[]=[
-      $row[1] .' / '.$row[2],
+	  $row[15] . ' | ' . $row[1] .' / '.$row[2],
       $row[0],
 	  $row[14],
 	  $row[3],

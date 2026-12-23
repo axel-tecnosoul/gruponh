@@ -14,83 +14,77 @@
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
 		$esSubsitio = !empty($_POST['idSitioSuperior']);
+		$nombreSitio = trim((string)($_POST['nombre'] ?? ''));
+		$idEmpresa = (int)($_POST['id_empresa'] ?? 0);
 
-		if (!$esSubsitio) {
-			// Validación de duplicados: el "Nombre Sitio" no puede repetirse entre sitios principales
-			$nombreSitio = isset($_POST['nombre']) ? trim($_POST['nombre']) : "";
-			if ($nombreSitio === "") {
-				$errorNombre = "Debe ingresar un Nombre de Sitio.";
-			} else {
-				$sqlDup = "SELECT COUNT(*) FROM sitios WHERE nro_subsitio = 0 AND LOWER(TRIM(nombre)) = LOWER(TRIM(?))";
-				$qDup = $pdo->prepare($sqlDup);
-				$qDup->execute([$nombreSitio]);
-				if ($qDup->fetchColumn() > 0) {
-					$errorNombre = "Ya existe un sitio con el nombre ingresado.";
-				}
-			}
+		if ($nombreSitio === '') {
+			$errorNombre = 'Debe ingresar un Nombre de Sitio.';
 		}
 
 		if (empty($errorNombre)) {
+			try {
+				$pdo->beginTransaction();
 
-		if (!empty($_POST['idSitioSuperior'])) {
-		//subsitio
-		
-			$sql = "SELECT nro_sitio from sitios WHERE id = ? ";
-			$q = $pdo->prepare($sql);
-			$q->execute([$_POST['idSitioSuperior']]);
-			$data = $q->fetch(PDO::FETCH_ASSOC);
-			$nroSitio = $data['nro_sitio'];
-			
-			$sql = "SELECT max(nro_subsitio) nro_subsitio from sitios WHERE nro_sitio = ? ";
-			$q = $pdo->prepare($sql);
-			$q->execute([$nroSitio]);
-			$data = $q->fetch(PDO::FETCH_ASSOC);
-			$nroSubsitio = $data['nro_subsitio']+1;
-			
-			$sql = "SELECT id idSitioPadre from sitios WHERE nro_subsitio = 0 and nro_sitio = ? ";
-			$q = $pdo->prepare($sql);
-			$q->execute([$nroSitio]);
-			$data = $q->fetch(PDO::FETCH_ASSOC);
-			$idSitioPadre = $data['idSitioPadre'];
-			
-		} else {
-		
-			$idSitioPadre = null;
-			$nroSubsitio = 0;
-			
-			$sql = "SELECT max(nro_sitio) nro_sitio from sitios WHERE 1 ";
-			$q = $pdo->prepare($sql);
-			$q->execute();
-			$data = $q->fetch(PDO::FETCH_ASSOC);
-			$nroSitio = $data['nro_sitio']+1;
-			
-		}
-		
-		if (empty($_POST['id_tipo_montaje'])) {
-			$_POST['id_tipo_montaje'] = null;
-		}
-		if (empty($_POST['id_tipo_estructura'])) {
-			$_POST['id_tipo_estructura'] = null;
-		}
+				if ($esSubsitio) {
+					$selectedSite = $pdo->prepare('SELECT `nro_sitio`, `id_empresa` FROM `sitios` WHERE `id` = ? FOR UPDATE');
+					$selectedSite->execute([(int)$_POST['idSitioSuperior']]);
+					$selected = $selectedSite->fetch(PDO::FETCH_ASSOC);
+					if (!$selected) throw new RuntimeException('No se encontró el sitio padre seleccionado.');
 
-		$sql = "INSERT INTO `sitios`(`id_sitio_superior`, `nombre`, `direccion`, `latitud`, `longitud`, `observaciones`, `id_pais`, `id_provincia`, `id_localidad`, `id_tipo_estructura`, `altura`, `ancho_cara`, `peso_estructura`, `id_tipo_montaje`, `paso`, `beta`, `rugosidad`, `id_cuenta_duenio`, `nro_subsitio`, `nro_sitio`, `id_empresa`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-		$q = $pdo->prepare($sql);		   
-		$q->execute([$idSitioPadre,$_POST['nombre'],$_POST['direccion'],$_POST['latitud'],$_POST['longitud'],$_POST['observaciones'],$_POST['id_pais'],$_POST['id_provincia'],$_POST['id_localidad'],$_POST['id_tipo_estructura'],$_POST['altura'],$_POST['ancho_cara'],$_POST['peso_estructura'],$_POST['id_tipo_montaje'],$_POST['paso'],$_POST['beta'],$_POST['rugosidad'],$_POST['id_cuenta_duenio'],$nroSubsitio,$nroSitio,$_POST['id_empresa']]);
-        
-		$idNew = $pdo->lastInsertId();
-		
-		$sql = "INSERT INTO logs(`fecha_hora`, `id_usuario`, `detalle_accion`,`modulo`,link) VALUES (now(),?,'Nuevo Sitio','Sitios','verSitio.php?id=$idNew')";
-		$q = $pdo->prepare($sql);
-		$q->execute(array($_SESSION['user']['id']));
-		
-        Database::disconnect();
-        header("Location: listarSitios.php");
+					$idEmpresa = (int)$selected['id_empresa'];
+					$nroSitio = (int)$selected['nro_sitio'];
+					$parentQuery = $pdo->prepare('SELECT `id` FROM `sitios` WHERE `id_empresa` = ? AND `nro_sitio` = ? AND `nro_subsitio` = 0 FOR UPDATE');
+					$parentQuery->execute([$idEmpresa, $nroSitio]);
+					$parentIds = $parentQuery->fetchAll(PDO::FETCH_COLUMN);
+					if (count($parentIds) !== 1) throw new RuntimeException('No se pudo identificar un único sitio principal para crear el subsitio.');
+					$idSitioPadre = (int)$parentIds[0];
 
-		} // fin if (empty($errorNombre))
+					$maxSubsite = $pdo->prepare('SELECT COALESCE(MAX(`nro_subsitio`), 0) FROM `sitios` WHERE `id_empresa` = ? AND `nro_sitio` = ?');
+					$maxSubsite->execute([$idEmpresa, $nroSitio]);
+					$nroSubsitio = (int)$maxSubsite->fetchColumn() + 1;
+					$_POST['id_empresa'] = $idEmpresa;
+				} else {
+					$companyLock = $pdo->prepare('SELECT `id` FROM `empresas` WHERE `id` = ? FOR UPDATE');
+					$companyLock->execute([$idEmpresa]);
+					if ($companyLock->fetchColumn() === false) throw new RuntimeException('Seleccione una empresa válida.');
+
+					$idSitioPadre = null;
+					$nroSubsitio = 0;
+					$maxSite = $pdo->prepare('SELECT COALESCE(MAX(`nro_sitio`), 0) FROM `sitios` WHERE `id_empresa` = ? AND `nro_subsitio` = 0');
+					$maxSite->execute([$idEmpresa]);
+					$nroSitio = (int)$maxSite->fetchColumn() + 1;
+
+					$duplicate = $pdo->prepare('SELECT COUNT(*) FROM `sitios` WHERE `nro_subsitio` = 0 AND LOWER(TRIM(`nombre`)) = LOWER(TRIM(?))');
+					$duplicate->execute([$nombreSitio]);
+					if ((int)$duplicate->fetchColumn() > 0) throw new RuntimeException('Ya existe un sitio principal con ese nombre.');
+				}
+
+				if (empty($_POST['id_tipo_montaje'])) $_POST['id_tipo_montaje'] = null;
+				if (empty($_POST['id_tipo_estructura'])) $_POST['id_tipo_estructura'] = null;
+
+				$sql = 'INSERT INTO `sitios` (`id_sitio_superior`, `nombre`, `direccion`, `latitud`, `longitud`, `observaciones`, `id_pais`, `id_provincia`, `id_localidad`, `id_tipo_estructura`, `altura`, `ancho_cara`, `peso_estructura`, `id_tipo_montaje`, `paso`, `beta`, `rugosidad`, `id_cuenta_duenio`, `nro_subsitio`, `nro_sitio`, `id_empresa`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
+				$insert = $pdo->prepare($sql);
+				$insert->execute([$idSitioPadre, $_POST['nombre'], $_POST['direccion'], $_POST['latitud'], $_POST['longitud'], $_POST['observaciones'], $_POST['id_pais'], $_POST['id_provincia'], $_POST['id_localidad'], $_POST['id_tipo_estructura'], $_POST['altura'], $_POST['ancho_cara'], $_POST['peso_estructura'], $_POST['id_tipo_montaje'], $_POST['paso'], $_POST['beta'], $_POST['rugosidad'], $_POST['id_cuenta_duenio'], $nroSubsitio, $nroSitio, $idEmpresa]);
+
+				$idNew = (int)$pdo->lastInsertId();
+				$logInsert = $pdo->prepare("INSERT INTO `logs` (`fecha_hora`, `id_usuario`, `detalle_accion`, `modulo`, `link`) VALUES (NOW(), ?, 'Nuevo Sitio', 'Sitios', ?)");
+				$logInsert->execute([$_SESSION['user']['id'], 'verSitio.php?id=' . $idNew]);
+				$pdo->commit();
+				Database::disconnect();
+				header('Location: listarSitios.php');
+				exit;
+			} catch (Throwable $exception) {
+				if ($pdo->inTransaction()) $pdo->rollBack();
+				$errorNombre = $exception->getMessage();
+				$data = $_POST;
+				if ($idEmpresa > 0) $data['id_empresa'] = $idEmpresa;
+				Database::disconnect();
+			}
+		}
 
 		if (!empty($errorNombre)) {
-			// Vuelve a mostrar el formulario con los datos ingresados
-			$data = $_POST;
+			$data = $data ?? $_POST;
+			Database::disconnect();
 		}
     } else {
 		if (!empty($_GET['id'])) {
@@ -141,31 +135,37 @@
 					<?php } ?>
                       <div class="row">
                         <div class="col">
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Empresa(*)</label>
-							<div class="col-sm-9">
-							<select name="id_empresa" id="id_empresa" class="js-example-basic-single col-sm-12" required="required">
-							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-							$sqlZon = "SELECT `id`, `empresa` FROM `empresas` WHERE 1";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['id']."'";
-								if (!empty($data)) {
-									if ($fila['id'] == $data['id_empresa']) {
-											echo " selected ";
-									}
-								}
-								echo ">".$fila['empresa']."</option>";
-							}
-							Database::disconnect();
-							?>
-							</select>
-							</div>
-							</div>
+			<div class="form-group row">
+			<label class="col-sm-3 col-form-label">Empresa(*)</label>
+			<div class="col-sm-9">
+			<?php
+			$pdo = Database::connect();
+			$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+			$companyQuery = $pdo->query('SELECT `id`, `empresa` FROM `empresas` ORDER BY `empresa`');
+			$companies = $companyQuery->fetchAll(PDO::FETCH_ASSOC);
+			Database::disconnect();
+			$selectedCompanyId = (int)($data['id_empresa'] ?? 0);
+			$selectedCompanyName = '';
+			foreach ($companies as $companyRow) {
+				if ((int)$companyRow['id'] === $selectedCompanyId) {
+					$selectedCompanyName = (string)$companyRow['empresa'];
+					break;
+				}
+			}
+			?>
+			<?php if (!empty($_GET['id'])): ?>
+			  <input type="hidden" name="id_empresa" value="<?=htmlspecialchars((string)$selectedCompanyId, ENT_QUOTES, 'UTF-8')?>">
+			  <p class="form-control-plaintext mb-0"><?=htmlspecialchars($selectedCompanyName, ENT_QUOTES, 'UTF-8')?> <span class="text-muted">(heredada del sitio padre)</span></p>
+			<?php else: ?>
+			  <select name="id_empresa" id="id_empresa" class="js-example-basic-single col-sm-12" required="required">
+				<option value="">Seleccione...</option>
+				<?php foreach ($companies as $companyRow): ?>
+				  <option value="<?=htmlspecialchars((string)$companyRow['id'], ENT_QUOTES, 'UTF-8')?>" <?=$selectedCompanyId === (int)$companyRow['id'] ? 'selected' : ''?>><?=htmlspecialchars((string)$companyRow['empresa'], ENT_QUOTES, 'UTF-8')?></option>
+				<?php endforeach; ?>
+			  </select>
+			<?php endif; ?>
+			</div>
+			</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Nombre Sitio(*)</label>
 							<div class="col-sm-9">
@@ -458,6 +458,8 @@
 	// En subsitios (nuevoSitio.php?id=X) no se valida nombre duplicado contra sitios principales
 	var EXCLUIR_VALIDACION = <?php echo !empty($_GET['id']) ? "true" : "false"; ?>;
 	var NOMBRE_ACTUAL = <?php echo json_encode(isset($nombreSitioPreset) ? $nombreSitioPreset : "", JSON_UNESCAPED_UNICODE); ?>;
+	var ES_SUBSITIO = <?php echo !empty($_GET['id']) ? "true" : "false"; ?>;
+	var EMPRESA_HEREDADA = <?php echo json_encode($selectedCompanyName ?? '', JSON_UNESCAPED_UNICODE); ?>;
 	var FORM_SUBMITEADO = false;
 
 	function fijarNombre(texto) {
@@ -579,6 +581,12 @@
 		}
 		validarNombreSitio(function (ok) {
 			if (ok) {
+				var empresaSitio = ES_SUBSITIO ? EMPRESA_HEREDADA : $.trim(String($("#id_empresa option:selected").text()));
+				var avisoEmpresa = "La empresa " + (empresaSitio || "seleccionada") + " quedará fija y no se podrá cambiar luego. ¿Desea continuar?";
+				if (!window.confirm(avisoEmpresa)) {
+					FORM_SUBMITEADO = false;
+					return;
+				}
 				$("form[role='form']").off("submit");
 				$("form[role='form']")[0].submit();
 			}

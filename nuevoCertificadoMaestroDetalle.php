@@ -956,12 +956,12 @@ Database::disconnect();
                               <option value="">Seleccione...</option><?php
                                                                       $pdo = Database::connect();
                                                                       $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                                                                      $sqlZon = "SELECT p.id, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre from proyectos p inner join sitios s on s.id = p.id_sitio where p.anulado = 0 and p.id_cliente = ?";
+                                                                      $sqlZon = "SELECT p.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre from proyectos p inner join sitios s on s.id = p.id_sitio inner join empresas e on e.id = s.id_empresa where p.anulado = 0 and p.id_cliente = ? ORDER BY e.empresa, s.nro_sitio, s.nro_subsitio, p.nro";
                                                                       $q = $pdo->prepare($sqlZon);
                                                                       $q->execute([$id_cliente_occ]);
                                                                       while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
                                                                         echo "<option value='" . $fila['id'] . "'";
-                                                                        echo ">" . $fila['nro_sitio'] . '-' . $fila['nro_subsitio'] . '-' . $fila['nro'] . ': ' . $fila['nombre'] . "</option>";
+                                                                        echo ">" . $fila['empresa'] . ' | ' . $fila['nro_sitio'] . '-' . $fila['nro_subsitio'] . '-' . $fila['nro'] . ': ' . $fila['nombre'] . "</option>";
                                                                       }
                                                                       Database::disconnect(); ?>
                             </select>

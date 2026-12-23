@@ -386,6 +386,38 @@ function inspectLogicalWorkbook(
                 foreach ($indexes as $header => $index) {
                     $row[$header] = $values[$index] ?? null;
                 }
+                if (basename($path) === 'Sitios.xlsx' && $keyHeaders === ['IdSitio', 'SubSitio']) {
+                    $site = normalizedValue($row['IdSitio'] ?? null);
+                    $subsite = normalizedValue($row['SubSitio'] ?? null);
+                    if ($site === '' && $subsite === '') {
+                        $directory = normalizedValue($row['Directorio'] ?? null);
+                        if (preg_match('/^(\d+)\s*-/u', $directory, $match) === 1) {
+                            $row['IdSitio'] = (string)(int)$match[1];
+                            $row['SubSitio'] = '0';
+                            $writeIssue([
+                                'tipo' => 'clave_sitio_derivada_de_directorio',
+                                'archivo' => basename($path),
+                                'hoja' => $sheetName,
+                                'fila' => $rowNumber,
+                                'clave' => $row['IdSitio'] . '|0',
+                                'detalle' => 'IdSitio se derivó del prefijo numérico de Directorio; SubSitio se asignó a 0.',
+                                'bloqueante' => false,
+                            ]);
+                            $sheetIssueCount++;
+                        } else {
+                            $writeIssue([
+                                'tipo' => 'clave_sitio_no_derivable',
+                                'archivo' => basename($path),
+                                'hoja' => $sheetName,
+                                'fila' => $rowNumber,
+                                'detalle' => 'IdSitio y SubSitio están vacíos y Directorio no tiene prefijo numérico; esta fila se omitirá, sin bloquear la importación de las demás.',
+                                'bloqueante' => false,
+                            ]);
+                            $sheetIssueCount++;
+                            continue;
+                        }
+                    }
+                }
                 $keyValues = array_map(static fn(string $column): string => normalizedValue($row[$column] ?? null), $keyHeaders);
                 $presentKeys = count(array_filter($keyValues, static fn(string $value): bool => $value !== ''));
 
@@ -636,6 +668,38 @@ function streamInspectLogicalWorkbook(
             $row = [];
             foreach ($headers as $header => $column) {
                 $row[$header] = $cells[$column] ?? null;
+            }
+            if (basename($path) === 'Sitios.xlsx' && $keyHeaders === ['IdSitio', 'SubSitio']) {
+                $site = normalizedValue($row['IdSitio'] ?? null);
+                $subsite = normalizedValue($row['SubSitio'] ?? null);
+                if ($site === '' && $subsite === '') {
+                    $directory = normalizedValue($row['Directorio'] ?? null);
+                    if (preg_match('/^(\d+)\s*-/u', $directory, $match) === 1) {
+                        $row['IdSitio'] = (string)(int)$match[1];
+                        $row['SubSitio'] = '0';
+                        $writeIssue([
+                            'tipo' => 'clave_sitio_derivada_de_directorio',
+                            'archivo' => basename($path),
+                            'hoja' => $sheetName,
+                            'fila' => $rowNumber,
+                            'clave' => $row['IdSitio'] . '|0',
+                            'detalle' => 'IdSitio se derivó del prefijo numérico de Directorio; SubSitio se asignó a 0.',
+                            'bloqueante' => false,
+                        ]);
+                        $sheetIssues++;
+                    } else {
+                        $writeIssue([
+                            'tipo' => 'clave_sitio_no_derivable',
+                            'archivo' => basename($path),
+                            'hoja' => $sheetName,
+                            'fila' => $rowNumber,
+                            'detalle' => 'IdSitio y SubSitio están vacíos y Directorio no tiene prefijo numérico; esta fila se omitirá, sin bloquear la importación de las demás.',
+                            'bloqueante' => false,
+                        ]);
+                        $sheetIssues++;
+                        continue;
+                    }
+                }
             }
             $keyValues = array_map(static fn(string $column): string => normalizedValue($row[$column] ?? null), $keyHeaders);
             $presentKeys = count(array_filter($keyValues, static fn(string $value): bool => $value !== ''));
@@ -1062,7 +1126,7 @@ function buildCatalogMappingReport(PDO $pdo, array $catalogSummary, string $repo
     }
 
     foreach (['NHC' => 1, 'NHNET' => 2] as $sourceSheet => $companyId) {
-        $companyName = $sourceSheet === 'NHC' ? 'NH Construcciones' : 'NH Net';
+        $companyName = $sourceSheet === 'NHC' ? 'NH Construcciones' : 'NH Net SA';
         $add('empresa', $sourceSheet, $sourceSheet, $companyName, 'empresas', 'CONFIRMADO', 'ID de empresa indicado para la hoja.', (string)$companyId, $companyName);
     }
     foreach ([1 => ['U$S', 2, 'U$S'], 2 => ['$', 1, '$']] as $sourceCurrencyId => [$sourceCurrencyName, $targetCurrencyId, $targetCurrencyName]) {
@@ -1140,6 +1204,7 @@ if ($issuesHandle === false) {
 
 $startedAt = microtime(true);
 $issueCount = 0;
+$blockingIssueCount = 0;
 $missingFiles = [];
 $fatalErrors = [];
 $expectedFiles = [
@@ -1154,8 +1219,9 @@ $expectedFiles = [
     'TipoMontaje.xlsx',
 ];
 
-$writeIssue = static function (array $issue) use ($issuesHandle, &$issueCount): void {
+$writeIssue = static function (array $issue) use ($issuesHandle, &$issueCount, &$blockingIssueCount): void {
     $issueCount++;
+    if (($issue['bloqueante'] ?? true) !== false) $blockingIssueCount++;
     fwrite($issuesHandle, json_encode($issue, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL);
 };
 $writeProgress = static function (array $state) use ($progressPath, $runId): void {
@@ -1194,6 +1260,7 @@ if (in_array($mode, ['probar', 'confirmar'], true)) {
             'validacion_tareas' => [],
             'resultado_importacion' => null,
             'incidencias_registradas' => $issueCount,
+            'incidencias_bloqueantes' => $blockingIssueCount,
             'errores_fatales' => $fatalErrors,
             'duracion_segundos' => round(microtime(true) - $startedAt, 2),
             'memoria_pico_mb' => round(memory_get_peak_usage(true) / 1024 / 1024, 2),
@@ -1248,6 +1315,8 @@ if ($mode === 'previsualizar') {
         'archivos_faltantes' => $missingFiles,
         'resultado_previsualizacion' => $previewSummary,
         'incidencias_registradas' => $issueCount,
+        'incidencias_bloqueantes' => $blockingIssueCount,
+        'advertencias' => $issueCount - $blockingIssueCount,
         'errores_fatales' => $fatalErrors,
         'duracion_segundos' => round(microtime(true) - $startedAt, 2),
         'memoria_pico_mb' => round(memory_get_peak_usage(true) / 1024 / 1024, 2),
@@ -1256,7 +1325,7 @@ if ($mode === 'previsualizar') {
     ];
     file_put_contents($summaryPath, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL);
     $writeProgress([
-        'estado' => ($fatalErrors !== [] || $missingFiles !== [] || $issueCount > 0) ? 'terminado_con_incidencias' : 'terminado',
+        'estado' => ($fatalErrors !== [] || $missingFiles !== [] || $blockingIssueCount > 0) ? 'terminado_con_incidencias' : 'terminado',
         'etapa' => 'finalizado',
         'resumen' => $summaryPath,
         'log' => $issuesPath,
@@ -1272,10 +1341,11 @@ if ($mode === 'previsualizar') {
     }
     echo 'Archivos de origen faltantes: ' . count($missingFiles) . PHP_EOL;
     echo 'Incidencias registradas: ' . $issueCount . PHP_EOL;
+    echo 'Advertencias no bloqueantes: ' . ($issueCount - $blockingIssueCount) . PHP_EOL;
     echo 'Duración: ' . $summary['duracion_segundos'] . ' s; memoria pico: ' . $summary['memoria_pico_mb'] . ' MB' . PHP_EOL;
     echo 'Resumen: ' . $summaryPath . PHP_EOL;
     echo 'Detalle: ' . $issuesPath . PHP_EOL;
-    exit(($fatalErrors !== [] || $missingFiles !== [] || $issueCount > 0) ? 1 : 0);
+    exit(($fatalErrors !== [] || $missingFiles !== [] || $blockingIssueCount > 0) ? 1 : 0);
 }
 
 // Los catálogos se cuentan por IDs con datos reales; no se usa el rango
@@ -1520,7 +1590,7 @@ if (false && is_file($taskFile)) {
 
 $importSummary = null;
 if (in_array($mode, ['probar', 'confirmar'], true)) {
-    if ($issueCount > 0 || $missingFiles !== [] || $fatalErrors !== []) {
+    if ($blockingIssueCount > 0 || $missingFiles !== [] || $fatalErrors !== []) {
         $writeIssue([
             'tipo' => 'importacion_bloqueada',
             'detalle' => 'La prevalidación detectó incidencias; no se inició la escritura. Revise el log.',
@@ -1552,6 +1622,8 @@ $summary = [
     'validacion_tareas' => $taskSummary,
     'resultado_importacion' => $importSummary,
     'incidencias_registradas' => $issueCount,
+    'incidencias_bloqueantes' => $blockingIssueCount,
+    'advertencias' => $issueCount - $blockingIssueCount,
     'errores_fatales' => $fatalErrors,
     'duracion_segundos' => round(microtime(true) - $startedAt, 2),
     'memoria_pico_mb' => round(memory_get_peak_usage(true) / 1024 / 1024, 2),
@@ -1560,7 +1632,7 @@ $summary = [
 ];
 file_put_contents($summaryPath, json_encode($summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL);
 $writeProgress([
-    'estado' => ($fatalErrors !== [] || $missingFiles !== [] || $issueCount > 0) ? 'terminado_con_incidencias' : 'terminado',
+    'estado' => ($fatalErrors !== [] || $missingFiles !== [] || $blockingIssueCount > 0) ? 'terminado_con_incidencias' : 'terminado',
     'etapa' => 'finalizado',
     'resumen' => $summaryPath,
     'log' => $issuesPath,
@@ -1576,8 +1648,9 @@ echo 'Tareas: ' . json_encode($taskSummary, JSON_UNESCAPED_UNICODE | JSON_UNESCA
 if ($importSummary !== null) echo 'Importación: ' . json_encode($importSummary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . PHP_EOL;
 echo 'Archivos de origen faltantes: ' . count($missingFiles) . PHP_EOL;
 echo 'Incidencias registradas: ' . $issueCount . PHP_EOL;
+echo 'Advertencias no bloqueantes: ' . ($issueCount - $blockingIssueCount) . PHP_EOL;
 echo 'Duración: ' . $summary['duracion_segundos'] . ' s; memoria pico: ' . $summary['memoria_pico_mb'] . ' MB' . PHP_EOL;
 echo 'Resumen: ' . $summaryPath . PHP_EOL;
 echo 'Detalle: ' . $issuesPath . PHP_EOL;
 
-exit(($fatalErrors !== [] || $missingFiles !== [] || $issueCount > 0) ? 1 : 0);
+exit(($fatalErrors !== [] || $missingFiles !== [] || $blockingIssueCount > 0) ? 1 : 0);

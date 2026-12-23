@@ -24,7 +24,8 @@ $fields = [
 	"p.nombre", 
 	"pro.provincia", 
 	"loc.localidad", 
-	"s.direccion"
+	"s.direccion",
+	"e.empresa"
 ];
 
 $where = ' 1 ';
@@ -36,7 +37,7 @@ $adicionales = false;
 $length = $_GET['length'];
 $start = $_GET['start'];
 
-$from=" FROM sitios s left join sitios s2 on s2.id = s.id_sitio_superior inner join paises p on p.id = s.id_pais inner join provincias pro on pro.id = s.id_provincia inner join localidades loc on loc.id = s.id_localidad inner join cuentas cue on cue.id = s.id_cuenta_duenio ";
+$from=" FROM sitios s left join sitios s2 on s2.id = s.id_sitio_superior inner join paises p on p.id = s.id_pais inner join provincias pro on pro.id = s.id_provincia inner join localidades loc on loc.id = s.id_localidad inner join cuentas cue on cue.id = s.id_cuenta_duenio inner join empresas e on e.id = s.id_empresa ";
 
 $countSql = "SELECT count($fields[0]) as Total $from";
 $countSt = $pdo->query($countSql);
@@ -58,7 +59,7 @@ if ($st) {
 						   
     $aContactos[]=[
       $row[0],
-      $row[1],
+	  $row[9] . ' | ' . $row[1],
       $row[2],
       $row[3],
       $row[4],

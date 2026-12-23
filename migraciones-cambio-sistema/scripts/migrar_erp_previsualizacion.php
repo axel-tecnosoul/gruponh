@@ -324,7 +324,7 @@ $columnsForJs = array_map(static fn(string $column): array => ['key' => $column,
         </div>
       </div>
       <?php if ($error !== ''): ?><p class="text-danger mt-3 mb-0"><?=htmlspecialchars($error, ENT_QUOTES, 'UTF-8')?></p><?php endif; ?>
-      <p class="text-muted mt-3 mb-0">La importación vacía las tablas destino de sitios, proyectos, presupuestos y tareas antes de insertar los registros nuevos.</p>
+      <p class="text-muted mt-3 mb-0">La vista previa asume tablas destino vacías. El importador no las vacía; revise el alcance con <code>CALL limpiar_migracion_erp(0)</code> y ejecute la limpieza con backup. Si luego corre Probar, repita la limpieza antes de Confirmar para reiniciar los autoincrementos consumidos.</p>
       <form method="post" class="mt-3">
         <input type="hidden" name="csrf" value="<?=htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8')?>">
         <button type="submit" name="accion" value="generar" class="btn btn-primary">Generar vista previa</button>
@@ -400,7 +400,7 @@ $columnsForJs = array_map(static fn(string $column): array => ['key' => $column,
             <select id="filtroEmpresa" class="form-control form-control-sm">
               <option value="">Todas</option>
               <option value="1">NH Construcciones</option>
-              <option value="2">NH Net</option>
+              <option value="2">NH Net SA</option>
             </select>
           </label>
         </div>

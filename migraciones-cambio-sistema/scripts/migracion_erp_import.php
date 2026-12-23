@@ -104,6 +104,33 @@ function erpForEachLogicalRecord(string $path, string $sheetName, array $keyHead
         }
         $row = [];
         foreach ($headers as $header => $column) $row[$header] = $cells[$column] ?? null;
+        $rowHasData = array_filter($row, static fn($value) => erpRaw($value) !== null) !== [];
+        if ($rowHasData && basename($path) === 'Sitios.xlsx' && $keyHeaders === ['IdSitio', 'SubSitio']) {
+            $site = erpRaw($row['IdSitio'] ?? null);
+            $subsite = erpRaw($row['SubSitio'] ?? null);
+            if ($site === null && $subsite === null) {
+                $directory = erpRaw($row['Directorio'] ?? null) ?? '';
+                if (preg_match('/^(\d+)\s*-/u', $directory, $match) === 1) {
+                    $row['IdSitio'] = (string)(int)$match[1];
+                    $row['SubSitio'] = '0';
+                    $row['_clave_sitio_fallback'] = 'directorio';
+                } else {
+                    $row['_hoja'] = $sheetName;
+                    $row['_fila_origen'] = $rowNumber;
+                    $issue(
+                        'clave_sitio_no_derivable',
+                        basename($path),
+                        $sheetName,
+                        $rowNumber,
+                        null,
+                        'IdSitio y SubSitio están vacíos y Directorio no tiene prefijo numérico; esta fila se omitirá, sin bloquear la importación de las demás.',
+                        false,
+                        $row
+                    );
+                    continue;
+                }
+            }
+        }
         $nonblank = array_filter($row, static fn($value) => erpRaw($value) !== null);
         if ($nonblank === []) continue;
         $keyValues = array_map(static fn($header) => erpRaw($row[$header] ?? null), $keyHeaders);
@@ -258,6 +285,124 @@ function erpResolveAccountUser(PDO $pdo, ?string $value): ?int
     return count($accountUsers) === 1 ? (int)$accountUsers[0] : null;
 }
 
+function erpResolveUnknownUserId(PDO $pdo, bool $dryRun = false): int|string
+{
+    $stmt = $pdo->prepare('SELECT `id` FROM `usuarios` WHERE LOWER(TRIM(`usuario`)) = LOWER(TRIM(?))');
+    $stmt->execute(['Desconocido']);
+    $userIds = array_values(array_unique(array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN))));
+    if (count($userIds) === 1) return $userIds[0];
+    if (count($userIds) > 1) {
+        throw new RuntimeException('Hay varios usuarios con nombre Desconocido: ' . implode('|', $userIds) . '.');
+    }
+    if ($dryRun) return 'Nuevo: Desconocido (usuario inactivo al importar)';
+
+    $profileStmt = $pdo->query('SELECT `id` FROM `perfiles` WHERE `anulado` = 0 ORDER BY `id` LIMIT 1');
+    $profileId = $profileStmt->fetchColumn();
+    if ($profileId === false) {
+        throw new RuntimeException('No se puede crear el usuario Desconocido: no hay perfiles válidos en esta base.');
+    }
+
+    $randomPasswordHash = md5(random_bytes(32));
+    $insert = $pdo->prepare(
+        'INSERT INTO `usuarios` (`usuario`, `contrasenia`, `email`, `id_perfil`, `fecha_alta`, `activo`, `anulado`)
+         VALUES (?, ?, ?, ?, ?, 0, 0)'
+    );
+    $insert->execute(['Desconocido', $randomPasswordHash, '', (int)$profileId, date('Y-m-d')]);
+    return (int)$pdo->lastInsertId();
+}
+
+function erpLoadAccountMap(PDO $pdo): array
+{
+    try {
+        $stmt = $pdo->query(
+            'SELECT `id_empresa`, `id_cuenta_antiguo`, `id_cuenta`, `datos_originales`
+             FROM `cuentas_origen`
+             WHERE `id_empresa` IN (1, 2)'
+        );
+    } catch (Throwable $exception) {
+        throw new RuntimeException('No se pudo leer el diccionario `cuentas_origen`: ' . $exception->getMessage(), 0, $exception);
+    }
+
+    $map = [];
+    while (($row = $stmt->fetch(PDO::FETCH_ASSOC)) !== false) {
+        $companyId = (int)$row['id_empresa'];
+        $newId = (int)$row['id_cuenta'];
+        if ($companyId < 1 || $newId < 1) continue;
+
+        $legacyIds = [];
+        $oldId = erpRaw($row['id_cuenta_antiguo'] ?? null);
+        if ($oldId !== null) $legacyIds[] = $oldId;
+
+        $original = json_decode((string)($row['datos_originales'] ?? ''), true);
+        $originalAccountId = is_array($original) ? erpRaw($original['IdCuenta'] ?? null) : null;
+        if ($originalAccountId !== null) $legacyIds[] = $originalAccountId;
+
+        foreach (array_unique($legacyIds) as $legacyId) {
+            $map[$companyId][$legacyId][$newId] = $newId;
+        }
+    }
+
+    foreach ($map as &$companyMap) {
+        foreach ($companyMap as &$oldIdMap) {
+            $oldIdMap = array_values($oldIdMap);
+        }
+        unset($oldIdMap);
+    }
+    unset($companyMap);
+
+    return $map;
+}
+
+function erpMapSourceAccountFields(
+    array $record,
+    int $companyId,
+    array $fields,
+    array $accountMap,
+    callable $issue,
+    string $file,
+    string $sheet,
+    ?int $row,
+    ?string $recordKey
+): array {
+    $valid = true;
+    foreach ($fields as $field) {
+        $oldId = erpRaw($record[$field] ?? null);
+        if ($oldId === null) continue;
+
+        $matches = $accountMap[$companyId][$oldId] ?? [];
+        if (count($matches) === 1) {
+            $record[$field] = (string)$matches[0];
+            continue;
+        }
+
+        $record[$field] = null;
+        if ($matches === []) {
+            $issue(
+                'cuenta_origen_sin_equivalencia',
+                $file,
+                $sheet,
+                $row,
+                $recordKey,
+                'El campo ' . $field . ' contiene el ID antiguo ' . $oldId . ' y no existe equivalencia en cuentas_origen para la empresa ' . $companyId . '; se guardará NULL en la relación y se conservará el registro.'
+            );
+            continue;
+        }
+
+        $valid = false;
+        $issue(
+            'cuenta_origen_ambigua',
+            $file,
+            $sheet,
+            $row,
+            $recordKey,
+            'El campo ' . $field . ' con ID antiguo ' . $oldId . ' tiene varias cuentas destino en cuentas_origen para la empresa ' . $companyId . ': ' . implode('|', $matches) . '.',
+            true
+        );
+    }
+
+    return ['record' => $record, 'valid' => $valid];
+}
+
 function erpIsExcludedBudgetRecord(array $r): bool
 {
     return ($r['_hoja'] ?? '') === 'NHC' && in_array((int)erpRaw($r['Numero'] ?? null), [0, 99, 100], true);
@@ -286,7 +431,7 @@ function erpBuildSiteRecord(array $r, array $structureMap, array $mountMap, arra
     return [
         'entity' => 'sitios', 'table' => 'sitios', 'file' => 'Sitios.xlsx', 'sheet' => $sheet,
         'source_key' => $sheet . '|' . $site . '|' . $sub, 'natural_key' => $company . '|' . $site . '|' . $sub,
-        'display_key' => $site . '/' . $sub, 'company_id' => $company, 'company' => $sourceCompany[$sheet] === 1 ? 'NH Construcciones' : 'NH Net',
+        'display_key' => $site . '/' . $sub, 'company_id' => $company, 'company' => $sourceCompany[$sheet] === 1 ? 'NH Construcciones' : 'NH Net SA',
         'site' => $site, 'sub' => $sub, 'values' => $values,
     ];
 }
@@ -325,13 +470,13 @@ function erpBuildProjectRecord(array $r, mixed $siteId, array $typeProjectMap, a
     return [
         'entity' => 'proyectos', 'table' => 'proyectos', 'file' => 'Trabajos.xlsx', 'sheet' => $sheet,
         'source_key' => $sourceKey, 'natural_key' => $siteId . '|' . $number,
-        'display_key' => $site . '/' . $sub . '/' . $number, 'company_id' => $company, 'company' => $company === 1 ? 'NH Construcciones' : 'NH Net',
+        'display_key' => $site . '/' . $sub . '/' . $number, 'company_id' => $company, 'company' => $company === 1 ? 'NH Construcciones' : 'NH Net SA',
         'site' => $site, 'sub' => $sub, 'number' => $number, 'site_key' => $sheet . '|' . $site . '|' . $sub,
         'user_name' => $userName, 'user_id' => $userId, 'type_id' => $typeId, 'state_id' => $stateId, 'values' => $data,
     ];
 }
 
-function erpBuildBudgetRecord(array $r, ?int $mappedUserId, int $desconocidoUser, array $sourceCompany): ?array
+function erpBuildBudgetRecord(array $r, ?int $mappedUserId, int|string $desconocidoUser, array $sourceCompany): ?array
 {
     if (erpIsExcludedBudgetRecord($r)) return null;
     $sheet = (string)$r['_hoja'];
@@ -361,7 +506,7 @@ function erpBuildBudgetRecord(array $r, ?int $mappedUserId, int $desconocidoUser
     return [
         'entity' => 'presupuestos', 'table' => 'presupuestos', 'file' => 'Cotizaciones.xlsx', 'sheet' => $sheet,
         'source_key' => $number . '/' . $revision, 'natural_key' => $company . '|' . $number . '|' . $revision,
-        'display_key' => $number . '/' . $revision, 'company_id' => $company, 'company' => $company === 1 ? 'NH Construcciones' : 'NH Net',
+        'display_key' => $number . '/' . $revision, 'company_id' => $company, 'company' => $company === 1 ? 'NH Construcciones' : 'NH Net SA',
         'number' => $number, 'revision' => $revision, 'emisor' => $emisor, 'mapped_user_id' => $mappedUserId, 'values' => $data,
     ];
 }
@@ -386,7 +531,7 @@ function erpBuildTaskRecord(array $r, mixed $projectId, mixed $typeId, mixed $se
     return [
         'entity' => 'tareas', 'table' => 'tareas', 'file' => 'Tareas de Trabajos.xlsx', 'sheet' => $sheet,
         'source_key' => $sheet . '|' . $site . '|' . $sub . '|' . $job, 'natural_key' => $company . '|' . $sourceTaskId,
-        'display_key' => $sourceTaskId, 'company_id' => $company, 'company' => $company === 1 ? 'NH Construcciones' : 'NH Net',
+        'display_key' => $sourceTaskId, 'company_id' => $company, 'company' => $company === 1 ? 'NH Construcciones' : 'NH Net SA',
         'site' => $site, 'sub' => $sub, 'job' => $job, 'source_task_id' => $sourceTaskId, 'type_id' => $typeId, 'values' => $data,
     ];
 }
@@ -401,13 +546,144 @@ function erpInsertRecord(PDO $pdo, string $table, array $data): int
     return (int)$pdo->lastInsertId();
 }
 
-function erpClearDestinationTables(PDO $pdo): array
+function erpOriginRecordJson(array $record): string
 {
-    $deleted = [];
-    foreach (['tareas', 'presupuestos', 'proyectos', 'sitios'] as $table) {
-        $deleted[$table] = (int)$pdo->exec('DELETE FROM `' . $table . '`');
+    $origin = [];
+    foreach ($record as $field => $value) {
+        if (str_starts_with((string)$field, '_')) continue;
+        $origin[$field] = $value instanceof DateTimeInterface ? $value->format(DATE_ATOM) : $value;
     }
-    return $deleted;
+    $json = json_encode($origin, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json === false) throw new RuntimeException('No se pudo serializar una fila de origen omitida.');
+    return $json;
+}
+
+function erpStoreSkippedRecord(
+    PDO $pdo,
+    string $runId,
+    string $entity,
+    string $file,
+    ?string $sheet,
+    ?int $row,
+    ?string $sourceKey,
+    string $reason,
+    string $detail,
+    array $sourceRecord
+): void {
+    $stmt = $pdo->prepare(
+        'INSERT INTO `migracion_erp_omitidos`
+            (`ejecucion`, `entidad`, `archivo`, `hoja`, `fila_origen`, `clave_origen`, `motivo`, `detalle`, `registro_origen`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    $stmt->execute([
+        $runId,
+        $entity,
+        $file,
+        $sheet,
+        $row,
+        $sourceKey,
+        $reason,
+        $detail,
+        erpOriginRecordJson($sourceRecord),
+    ]);
+}
+
+function erpMigrationDependencyTables(PDO $pdo): array
+{
+    $roots = ['sitios', 'proyectos', 'presupuestos', 'tareas'];
+    $tableRows = $pdo->query(
+        'SELECT `TABLE_NAME` FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE()'
+    )->fetchAll(PDO::FETCH_COLUMN);
+    $existingTables = array_fill_keys(array_map('strval', $tableRows), true);
+    $missingRoots = array_values(array_filter($roots, static fn(string $table): bool => !isset($existingTables[$table])));
+    if ($missingRoots !== []) {
+        throw new RuntimeException('Faltan tablas ERP destino: ' . implode(', ', $missingRoots) . '.');
+    }
+
+    $edges = $pdo->query(
+        'SELECT `TABLE_NAME`, `REFERENCED_TABLE_NAME`
+         FROM `INFORMATION_SCHEMA`.`KEY_COLUMN_USAGE`
+         WHERE `TABLE_SCHEMA` = DATABASE()
+           AND `REFERENCED_TABLE_SCHEMA` = DATABASE()
+           AND `REFERENCED_TABLE_NAME` IS NOT NULL'
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $childrenByParent = [];
+    foreach ($edges as $edge) {
+        $parent = (string)$edge['REFERENCED_TABLE_NAME'];
+        $child = (string)$edge['TABLE_NAME'];
+        $childrenByParent[$parent][$child] = $child;
+    }
+
+    $tables = array_fill_keys($roots, true);
+    $queue = $roots;
+    while ($queue !== []) {
+        $parent = array_pop($queue);
+        foreach ($childrenByParent[$parent] ?? [] as $child) {
+            if (isset($tables[$child])) continue;
+            $tables[$child] = true;
+            $queue[] = $child;
+        }
+    }
+
+    // Legacy tables retain logical parent IDs but do not have foreign keys.
+    foreach ([
+        'computos_old', 'presupuestos_old', 'presupuestos_detalle_old',
+        'presupuestos_revisiones', 'presupuestos_revisiones_old',
+        'listas_corte_revisiones_old', 'ordenes_trabajo_old', 'packing_lists_revisiones_old',
+    ] as $table) {
+        if (isset($existingTables[$table])) $tables[$table] = true;
+    }
+
+    $tableNames = array_keys($tables);
+    sort($tableNames, SORT_STRING);
+    return $tableNames;
+}
+
+function erpMigrationRelatedLogModules(): array
+{
+    return [
+        'Sitios', 'Proyectos', 'Presupuestos', 'Tareas', 'Cómputos', 'Computos', 'CÃ³mputos',
+        'Listas de Corte', 'Lista de Corte', 'Packing List', 'Pedidos', 'Despachos', 'Egresos',
+        'Compras', 'Facturas de Venta', 'Facturas de Compra', 'Ordenes de Trabajo', 'Orden de Trabajo',
+        'Orden Compra Clientes', 'Ordenes de Compra Clientes', 'Orden de Compra Cliente',
+        'Certificado Avance', 'Certificado de Avance', 'Certificados Maestros', 'Certificado Maestro', 'Sucesos', 'Sucesos Proyecto',
+    ];
+}
+
+function erpAssertMigrationTargetsEmpty(PDO $pdo): void
+{
+    $nonEmpty = [];
+    foreach (erpMigrationDependencyTables($pdo) as $table) {
+        $count = (int)$pdo->query('SELECT COUNT(*) FROM `' . str_replace('`', '``', $table) . '`')->fetchColumn();
+        if ($count > 0) $nonEmpty[] = $table . ' (' . $count . ')';
+    }
+
+    $logModules = erpMigrationRelatedLogModules();
+    $modulePlaceholders = implode(',', array_fill(0, count($logModules), '?'));
+    $logLinkPatterns = [
+        'verSitio.php?id=%', 'verProyecto.php?id=%', 'verPresupuesto.php?id=%', 'verTarea.php?id=%',
+        'verComputo.php?id=%', 'verDespacho.php?id=%', 'verOrdenCompraCliente.php?id=%',
+        'verFacturaVenta.php?id=%', 'imprimirListaCorte.php?id=%', 'verPackingList.php?id=%',
+        'verPedidoDirecto.php?id=%', 'verPedido.php?id=%', 'verCompra.php?id=%',
+        'verOrdenTrabajo.php?id=%', 'verCertificadoMaestro.php?id=%', 'verCertificadoAvance.php?id=%',
+        'verEgreso.php?id=%',
+    ];
+    $logLinkConditions = array_fill(0, count($logLinkPatterns), '`link` LIKE ?');
+    $logWhere = '`modulo` IN (' . $modulePlaceholders . ') OR ' . implode(' OR ', $logLinkConditions);
+    $logQuery = $pdo->prepare('SELECT COUNT(*) FROM `logs` WHERE ' . $logWhere);
+    $logQuery->execute(array_merge($logModules, $logLinkPatterns));
+    $relatedLogCount = (int)$logQuery->fetchColumn();
+    if ($relatedLogCount > 0) $nonEmpty[] = 'logs relacionados (' . $relatedLogCount . ')';
+
+    $notificationQuery = $pdo->query('SELECT COUNT(*) FROM `notificaciones` WHERE `id_tipo_notificacion` BETWEEN 1 AND 21');
+    $relatedNotificationCount = (int)$notificationQuery->fetchColumn();
+    if ($relatedNotificationCount > 0) $nonEmpty[] = 'notificaciones relacionadas (' . $relatedNotificationCount . ')';
+
+    if ($nonEmpty !== []) {
+        throw new RuntimeException(
+            'El importador ya no vacía tablas. Limpie manualmente, con respaldo, las tablas destino, dependencias, logs y notificaciones relacionados usando consultas.sql. Aún contienen datos: ' . implode(', ', $nonEmpty) . '.'
+        );
+    }
 }
 
 function erpMigrationSchemaIssues(PDO $pdo): array
@@ -417,6 +693,10 @@ function erpMigrationSchemaIssues(PDO $pdo): array
         'sitios' => ['directorio', 'id_cliente_historico'],
         'proyectos' => ['usuario_origen', 'fecha_alta_o_edicion', 'monto_presupuestado', 'monto_presupuestado_uss', 'monto_facturado', 'monto_facturado_uss', 'id_cliente_historico', 'directorio'],
         'tareas' => ['id_tarea_origen', 'id_empresa_origen', 'tarea_origen'],
+        'cuentas_origen' => ['id_cuenta', 'id_empresa', 'id_cuenta_antiguo', 'datos_originales'],
+        'migracion_erp_omitidos' => ['id', 'ejecucion', 'entidad', 'archivo', 'hoja', 'fila_origen', 'clave_origen', 'motivo', 'detalle', 'registro_origen', 'fecha_registro'],
+        'logs' => ['modulo'],
+        'notificaciones' => ['id_tipo_notificacion'],
     ];
     $missing = [];
     $check = $pdo->prepare('SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?');
@@ -430,6 +710,7 @@ function erpMigrationSchemaIssues(PDO $pdo): array
         'presupuestos' => ['id_cuenta', 'id_moneda', 'id_linea_negocio'],
         'sitios' => ['id_cuenta_duenio', 'id_pais', 'id_provincia', 'id_localidad'],
         'proyectos' => ['id_cliente', 'id_gerente', 'id_usuario', 'fecha_pedido'],
+        'tareas' => ['id_recurso', 'id_coordinador'],
     ];
     $nullableCheck = $pdo->prepare('SELECT `IS_NULLABLE` FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?');
     foreach ($nullableColumns as $table => $columns) {
@@ -445,13 +726,35 @@ function erpAssertMigrationSchema(PDO $pdo): void
 {
     $missing = erpMigrationSchemaIssues($pdo);
     if ($missing !== []) {
-        throw new RuntimeException('Faltan cambios de esquema. Revise y ejecute manualmente la sección ERP de consultas.sql: ' . implode(', ', $missing));
+        throw new RuntimeException('Faltan campos o el diccionario cuentas_origen no está disponible. Revise el esquema y el migrador de cuentas: ' . implode(', ', $missing));
     }
 }
 
 function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDir, string $runId, callable $writeIssue, callable $writeProgress): array
 {
     erpAssertMigrationSchema($pdo);
+    $databaseName = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+    $lockName = 'gruponh_migracion_erp_' . $databaseName;
+    $lockQuery = $pdo->prepare('SELECT GET_LOCK(?, 0)');
+    $lockQuery->execute([$lockName]);
+    if ((int)$lockQuery->fetchColumn() !== 1) {
+        throw new RuntimeException('Ya hay otra migración ERP en ejecución. Espere a que finalice antes de iniciar otra.');
+    }
+
+    try {
+        return erpRunImportWithLock($pdo, $mode, $excelDir, $scriptDir, $runId, $writeIssue, $writeProgress);
+    } finally {
+        try {
+            $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
+            $release->execute([$lockName]);
+        } catch (Throwable) {
+        }
+    }
+}
+
+function erpRunImportWithLock(PDO $pdo, string $mode, string $excelDir, string $scriptDir, string $runId, callable $writeIssue, callable $writeProgress): array
+{
+    erpAssertMigrationTargetsEmpty($pdo);
     $approved = erpApprovedMap($scriptDir . DIRECTORY_SEPARATOR . 'mapeos_candidatos.csv');
     $issues = 0;
     $blockers = 0;
@@ -473,7 +776,7 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
     $log = static function (string $kind, string $file, string $sheet, ?int $row, ?string $key, string $detail, bool $blocking = false) use (&$issues, &$blockers, $writeIssue): void {
         $issues++;
         if ($blocking) $blockers++;
-        $writeIssue(['tipo' => $kind, 'archivo' => $file, 'hoja' => $sheet, 'fila' => $row, 'clave_origen' => $key, 'detalle' => $detail]);
+        $writeIssue(['tipo' => $kind, 'archivo' => $file, 'hoja' => $sheet, 'fila' => $row, 'clave_origen' => $key, 'detalle' => $detail, 'bloqueante' => $blocking]);
     };
     $sourceCompany = ['NHC' => 1, 'NHNET' => 2];
     $sourceProjectTypes = [];
@@ -491,20 +794,17 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
         $pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
         $foreignKeysDisabled = true;
         $pdo->beginTransaction();
-        foreach ([1 => 'NH Construcciones SRL', 2 => 'NH Net'] as $companyId => $companyName) {
+        $accountMap = erpLoadAccountMap($pdo);
+        foreach ([1 => 'NH Construcciones SRL', 2 => 'NH Net SA'] as $companyId => $companyName) {
             $companyQuery = $pdo->prepare('SELECT `empresa` FROM `empresas` WHERE `id` = ?');
             $companyQuery->execute([$companyId]);
             if (normalizedCatalogName((string)$companyQuery->fetchColumn()) !== normalizedCatalogName($companyName)) {
                 throw new RuntimeException('La empresa destino ' . $companyId . ' no coincide con el mapa aprobado (' . $companyName . ').');
             }
         }
-        $unknownUserQuery = $pdo->query('SELECT `usuario` FROM `usuarios` WHERE `id` = 29');
-        if (normalizedCatalogName((string)$unknownUserQuery->fetchColumn()) !== normalizedCatalogName('Desconocido')) {
-            throw new RuntimeException('No se encontró `usuarios.id=29` con nombre Desconocido en esta base.');
-        }
+        $desconocidoUser = erpResolveUnknownUserId($pdo);
         $sectorUnknown = erpEnsureCatalog($pdo, 'sectores', 'sector', 'Desconocido', $log);
         $lineIndefinida = erpEnsureCatalog($pdo, 'lineas_negocio', 'linea_negocio', 'Indefinida', $log);
-        $desconocidoUser = 29;
         if ($sectorUnknown === null || $lineIndefinida === null) {
             throw new RuntimeException('No se pudo resolver el sector Desconocido o la línea Indefinida.');
         }
@@ -537,17 +837,12 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
         }
 
         $tableStats = [
-            'sitios' => ['eliminados' => 0, 'insertados' => 0],
-            'proyectos' => ['eliminados' => 0, 'insertados' => 0],
-            'presupuestos' => ['eliminados' => 0, 'insertados' => 0],
-            'tareas' => ['eliminados' => 0, 'insertados' => 0],
+            'sitios' => ['insertados' => 0],
+            'proyectos' => ['insertados' => 0],
+            'presupuestos' => ['insertados' => 0],
+            'tareas' => ['insertados' => 0],
         ];
-        $deletedCounts = erpClearDestinationTables($pdo);
-        foreach ($tableStats as $table => &$stats) {
-            $stats['eliminados'] = $deletedCounts[$table] ?? 0;
-        }
-        unset($stats);
-        $writeProgress(['estado' => 'importando', 'etapa' => 'eliminando_datos_destino']);
+        $writeProgress(['estado' => 'importando', 'etapa' => 'insertando_registros']);
         $progressCounts = [];
         $progress = static function (string $table, int $done) use ($writeProgress, &$progressCounts): void {
             $progressCounts[$table] = $done;
@@ -559,9 +854,35 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
                 if ($value === null) $nulls[$table][$field] = ($nulls[$table][$field] ?? 0) + 1;
             }
         };
+        $skippedCounts = [];
+        $recordSkipped = static function (
+            string $entity,
+            string $file,
+            array $sourceRecord,
+            ?string $sourceKey,
+            string $reason,
+            string $detail,
+            bool $emitIssue = true
+        ) use ($pdo, $mode, $runId, &$skippedCounts, $log): void {
+            $sheet = erpRaw($sourceRecord['_hoja'] ?? null);
+            $row = isset($sourceRecord['_fila_origen']) ? (int)$sourceRecord['_fila_origen'] : null;
+            $skippedCounts[$entity] = ($skippedCounts[$entity] ?? 0) + 1;
+            if ($emitIssue) $log($reason, $file, $sheet, $row, $sourceKey, $detail);
+            if ($mode === 'confirmar') {
+                erpStoreSkippedRecord($pdo, $runId, $entity, $file, $sheet, $row, $sourceKey, $reason, $detail, $sourceRecord);
+            }
+        };
         $seenSiteKeys = [];
-        $insertSite = function (array $r) use ($pdo, $sourceCompany, $structureMap, $mountMap, &$siteIds, &$tableStats, $log, $progress, $writeEquivalence, &$seenSiteKeys, $countNulls): void {
-            $record = erpBuildSiteRecord($r, $structureMap, $mountMap, $sourceCompany);
+        $insertSite = function (array $r) use ($pdo, $sourceCompany, $structureMap, $mountMap, $accountMap, &$siteIds, &$tableStats, $log, $progress, $writeEquivalence, &$seenSiteKeys, $countNulls): void {
+            $sheet = (string)($r['_hoja'] ?? '');
+            $site = (string)erpRaw($r['IdSitio'] ?? null);
+            $sub = (string)erpRaw($r['SubSitio'] ?? null);
+            if (($r['_clave_sitio_fallback'] ?? null) === 'directorio') {
+                $log('clave_sitio_derivada_de_directorio', 'Sitios.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $site . '/' . $sub, 'IdSitio se derivó del prefijo numérico de Directorio; SubSitio se asignó a 0.');
+            }
+            $mappedAccounts = erpMapSourceAccountFields($r, $sourceCompany[$sheet], ['IdCliente'], $accountMap, $log, 'Sitios.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $site . '/' . $sub);
+            if (!$mappedAccounts['valid']) return;
+            $record = erpBuildSiteRecord($mappedAccounts['record'], $structureMap, $mountMap, $sourceCompany);
             $sheet = $record['sheet']; $site = $record['site']; $sub = $record['sub'];
             $values = $record['values'];
             $countNulls('sitios', $values);
@@ -579,17 +900,28 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
             $progress('sitios', $tableStats['sitios']['insertados']);
         };
         foreach (['NHC', 'NHNET'] as $sheet) {
-            erpForEachLogicalRecord($excelDir . DIRECTORY_SEPARATOR . 'Sitios.xlsx', $sheet, ['IdSitio', 'SubSitio'], ['Observaciones'], $insertSite, static fn($type, $file, $srcSheet, $row, $key, $detail) => $log($type, $file, $srcSheet, $row, $key, $detail, true));
+            erpForEachLogicalRecord($excelDir . DIRECTORY_SEPARATOR . 'Sitios.xlsx', $sheet, ['IdSitio', 'SubSitio'], ['Observaciones'], $insertSite, static function ($type, $file, $srcSheet, $row, $key, $detail, $blocking = true, $sourceRecord = null) use ($log, $recordSkipped): void {
+                if ($type === 'clave_sitio_no_derivable' && is_array($sourceRecord)) {
+                    $recordSkipped('sitios', $file, $sourceRecord, null, $type, $detail, false);
+                    return;
+                }
+                $log($type, $file, $srcSheet, $row, $key, $detail, $blocking);
+            });
         }
 
         $seenProjectKeys = [];
-        $insertProject = function (array $r) use ($pdo, $sourceCompany, $typeProjectMap, $stateMap, $lineIndefinida, &$siteIds, &$projectIds, &$tableStats, &$seenProjectKeys, $log, $progress, $writeEquivalence, $countNulls): void {
+        $insertProject = function (array $r) use ($pdo, $sourceCompany, $typeProjectMap, $stateMap, $lineIndefinida, $accountMap, &$siteIds, &$projectIds, &$tableStats, &$seenProjectKeys, $log, $recordSkipped, $progress, $writeEquivalence, $countNulls): void {
             $sheet = (string)$r['_hoja']; $company = $sourceCompany[$sheet];
             $site = (string)erpRaw($r['Sitio'] ?? null); $sub = (string)erpRaw($r['SubSitio'] ?? null); $number = (string)erpRaw($r['NumeroDeTrabajo'] ?? null);
             $sourceKey = implode('|', [$sheet, $site, $sub, $number]);
+            $mappedAccounts = erpMapSourceAccountFields($r, $company, ['IdCliente', 'IdGerente'], $accountMap, $log, 'Trabajos.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceKey);
+            if (!$mappedAccounts['valid']) return;
             $siteKey = implode('|', [$sheet, $site, $sub]);
             $siteId = $siteIds[$siteKey] ?? null;
-            if ($siteId === null) { $log('sitio_origen_sin_equivalencia', 'Trabajos.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceKey, 'No se encontró el sitio/subsitio destino.', true); return; }
+            if ($siteId === null) {
+                $recordSkipped('proyectos', 'Trabajos.xlsx', $r, $sourceKey, 'sitio_origen_sin_equivalencia', 'No se encontró el sitio/subsitio destino; el proyecto se conserva como omitido.');
+                return;
+            }
             $sourceTypeId = (string)erpRaw($r['IdTipoTrabajo'] ?? null);
             $sourceStateId = (string)erpRaw($r['IdEstadoOperativoTrabajo'] ?? null);
             $typeId = $typeProjectMap[$sheet][$sourceTypeId] ?? null;
@@ -598,7 +930,7 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
             $userName = erpRaw($r['Usuario'] ?? null);
             $userId = erpResolveAccountUser($pdo, $userName);
             if ($userName !== null && $userId === null) $log('usuario_proyecto_sin_coincidencia', 'Trabajos.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceKey, 'id_usuario quedará NULL; se conserva el texto en usuario_origen.');
-            $record = erpBuildProjectRecord($r, $siteId, $typeProjectMap, $stateMap, $lineIndefinida, $userId, $sourceCompany);
+            $record = erpBuildProjectRecord($mappedAccounts['record'], $siteId, $typeProjectMap, $stateMap, $lineIndefinida, $userId, $sourceCompany);
             $data = $record['values'];
             $countNulls('proyectos', $data);
             $naturalKey = $record['natural_key'];
@@ -618,14 +950,17 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
         }
 
         $seenBudgetKeys = [];
-        $insertBudget = function (array $r) use ($pdo, $sourceCompany, $desconocidoUser, &$tableStats, &$seenBudgetKeys, $log, $progress, $writeEquivalence, $countNulls): void {
+        $insertBudget = function (array $r) use ($pdo, $sourceCompany, $desconocidoUser, $accountMap, &$tableStats, &$seenBudgetKeys, $log, $progress, $writeEquivalence, $countNulls): void {
             if (erpIsExcludedBudgetRecord($r)) return;
             $sheet = (string)$r['_hoja'];
             $number = (int)erpRaw($r['Numero'] ?? null); $revision = (int)erpRaw($r['Revision'] ?? null);
+            $sourceKey = $number . '/' . $revision;
+            $mappedAccounts = erpMapSourceAccountFields($r, $sourceCompany[$sheet], ['IdCliente'], $accountMap, $log, 'Cotizaciones.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceKey);
+            if (!$mappedAccounts['valid']) return;
             $emisor = erpRaw($r['Emisor'] ?? null);
             $mappedUserId = erpResolveAccountUser($pdo, $emisor);
-            if ($emisor !== null && $mappedUserId === null) $log('emisor_sin_coincidencia_unica', 'Cotizaciones.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), (string)$number, 'Se asignó usuarios.id=29 y se conserva el texto en emisor_origen.');
-            $record = erpBuildBudgetRecord($r, $mappedUserId, $desconocidoUser, $sourceCompany);
+            if ($emisor !== null && $mappedUserId === null) $log('emisor_sin_coincidencia_unica', 'Cotizaciones.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), (string)$number, 'Se asignó usuarios.id=' . $desconocidoUser . ' (Desconocido) y se conserva el texto en emisor_origen.');
+            $record = erpBuildBudgetRecord($mappedAccounts['record'], $mappedUserId, $desconocidoUser, $sourceCompany);
             if ($record === null) return;
             $data = $record['values'];
             $countNulls('presupuestos', $data);
@@ -645,16 +980,21 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
         }
 
         $seenTaskKeys = [];
-        $insertTask = function (array $r) use ($pdo, $sourceCompany, $taskTypeMap, $sectorUnknown, &$projectIds, &$tableStats, &$seenTaskKeys, $log, $progress, $writeEquivalence, $countNulls): void {
+        $insertTask = function (array $r) use ($pdo, $sourceCompany, $taskTypeMap, $sectorUnknown, $accountMap, &$projectIds, &$tableStats, &$seenTaskKeys, $log, $recordSkipped, $progress, $writeEquivalence, $countNulls): void {
             $sheet = (string)$r['_hoja']; $company = $sourceCompany[$sheet];
             $sourceTaskId = (string)erpRaw($r['IdTareaDeTrabajo'] ?? null);
+            $mappedAccounts = erpMapSourceAccountFields($r, $company, ['IdRecurso', 'IdCoordinador'], $accountMap, $log, 'Tareas de Trabajos.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceTaskId);
+            if (!$mappedAccounts['valid']) return;
             $site = (string)erpRaw($r['Sitio'] ?? null); $sub = (string)erpRaw($r['SubSitio'] ?? null); $job = (string)erpRaw($r['NumeroDeTrabajo'] ?? null);
             $projectKey = implode('|', [$sheet, $site, $sub, $job]);
             $projectId = $projectIds[$projectKey] ?? null;
-            if ($projectId === null) { $log('proyecto_origen_sin_equivalencia', 'Tareas de Trabajos.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceTaskId, 'No se encontró el proyecto destino.', true); return; }
+            if ($projectId === null) {
+                $recordSkipped('tareas', 'Tareas de Trabajos.xlsx', $r, $sourceTaskId, 'proyecto_origen_sin_equivalencia', 'No se encontró el proyecto destino; la tarea se conserva como omitida.');
+                return;
+            }
             $oldType = (string)erpRaw($r['IdTipoTarea'] ?? null); $typeId = $taskTypeMap[$sheet][$oldType] ?? null;
             if ($typeId === null) { $log('tipo_tarea_sin_equivalencia', 'Tareas de Trabajos.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceTaskId, 'No se resolvió el tipo de tarea.', true); return; }
-            $record = erpBuildTaskRecord($r, $projectId, $typeId, $sectorUnknown, $sourceCompany);
+            $record = erpBuildTaskRecord($mappedAccounts['record'], $projectId, $typeId, $sectorUnknown, $sourceCompany);
             $data = $record['values'];
             $countNulls('tareas', $data);
             $naturalKey = $record['natural_key'];
@@ -676,18 +1016,18 @@ function erpRunImport(PDO $pdo, string $mode, string $excelDir, string $scriptDi
             $pdo->rollBack();
             $pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
             fclose($equivalenceHandle);
-            return ['estado' => 'prueba_rollback', 'tablas' => $tableStats, 'nulls_por_tabla_campo' => $nulls, 'incidencias' => $issues, 'bloqueantes' => $blockers, 'mapeo_generado' => $equivalencePath];
+            return ['estado' => 'prueba_rollback', 'tablas' => $tableStats, 'registros_omitidos' => $skippedCounts, 'nulls_por_tabla_campo' => $nulls, 'incidencias' => $issues, 'bloqueantes' => $blockers, 'mapeo_generado' => $equivalencePath];
         }
         if ($blockers > 0) {
             $pdo->rollBack();
             $pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
             fclose($equivalenceHandle);
-            return ['estado' => 'rollback_por_bloqueantes', 'tablas' => $tableStats, 'nulls_por_tabla_campo' => $nulls, 'incidencias' => $issues, 'bloqueantes' => $blockers, 'mapeo_generado' => $equivalencePath];
+            return ['estado' => 'rollback_por_bloqueantes', 'tablas' => $tableStats, 'registros_omitidos' => $skippedCounts, 'nulls_por_tabla_campo' => $nulls, 'incidencias' => $issues, 'bloqueantes' => $blockers, 'mapeo_generado' => $equivalencePath];
         }
         $pdo->commit();
         $pdo->exec('SET FOREIGN_KEY_CHECKS = 1');
         fclose($equivalenceHandle);
-        return ['estado' => 'confirmada', 'tablas' => $tableStats, 'nulls_por_tabla_campo' => $nulls, 'incidencias' => $issues, 'bloqueantes' => $blockers, 'mapeo_generado' => $equivalencePath];
+        return ['estado' => 'confirmada', 'tablas' => $tableStats, 'registros_omitidos' => $skippedCounts, 'nulls_por_tabla_campo' => $nulls, 'incidencias' => $issues, 'bloqueantes' => $blockers, 'mapeo_generado' => $equivalencePath];
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         if ($foreignKeysDisabled) {
@@ -755,10 +1095,11 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
     $log = static function (string $kind, string $file, ?string $sheet, ?int $row, ?string $key, string $detail, bool $blocking = false) use (&$issues, &$blockers, $writeIssue): void {
         $issues++;
         if ($blocking) $blockers++;
-        $writeIssue(['tipo' => $kind, 'archivo' => $file, 'hoja' => $sheet, 'fila' => $row, 'clave_origen' => $key, 'detalle' => $detail]);
+        $writeIssue(['tipo' => $kind, 'archivo' => $file, 'hoja' => $sheet, 'fila' => $row, 'clave_origen' => $key, 'detalle' => $detail, 'bloqueante' => $blocking]);
     };
     $sourceCompany = ['NHC' => 1, 'NHNET' => 2];
-    $companyNames = [1 => 'NH Construcciones SRL', 2 => 'NH Net'];
+    $accountMap = erpLoadAccountMap($pdo);
+    $companyNames = [1 => 'NH Construcciones SRL', 2 => 'NH Net SA'];
 
 
         foreach ($companyNames as $companyId => $companyName) {
@@ -768,10 +1109,7 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
                 throw new RuntimeException('La empresa destino ' . $companyId . ' no coincide con el mapa aprobado (' . $companyName . ').');
             }
         }
-        $unknownUserQuery = $pdo->query('SELECT `usuario` FROM `usuarios` WHERE `id` = 29');
-        if (normalizedCatalogName((string)$unknownUserQuery->fetchColumn()) !== normalizedCatalogName('Desconocido')) {
-            throw new RuntimeException('No se encontró `usuarios.id=29` con nombre Desconocido en esta base.');
-        }
+        $desconocidoUser = erpResolveUnknownUserId($pdo, true);
 
         $sourceProjectTypes = [];
         foreach (['NHC', 'NHNET'] as $sheet) $sourceProjectTypes[$sheet] = erpCatalogSource($excelDir . DIRECTORY_SEPARATOR . 'TipoTrabajo.xlsx', $sheet, 'IdTipoTrabajo', 'Nombre');
@@ -785,7 +1123,6 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
 
         $sectorUnknown = erpEnsureCatalog($pdo, 'sectores', 'sector', 'Desconocido', $log, true);
         $lineIndefinida = erpEnsureCatalog($pdo, 'lineas_negocio', 'linea_negocio', 'Indefinida', $log, true);
-        $desconocidoUser = 29;
         if ($sectorUnknown === null || $lineIndefinida === null) {
             throw new RuntimeException('No se pudo resolver el sector Desconocido o la línea Indefinida.');
         }
@@ -877,16 +1214,25 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
                 $log($kind, $file, $sheet, $row, $key, $detail, $blocking);
             };
         };
-        $recordIssue = static fn(string $type, string $file, string $sheet, ?int $row, ?string $key, string $detail) => $log($type, $file, $sheet, $row, $key, $detail, true);
+        $recordIssue = static fn(string $type, string $file, string $sheet, ?int $row, ?string $key, string $detail, bool $blocking = true, ?array $sourceRecord = null) => $log($type, $file, $sheet, $row, $key, $detail, $blocking);
 
         $siteRefs = [];
-        $processSite = function (array $r) use ($sourceCompany, $structureMap, $mountMap, $recordIssue, $writeRow, $log, $rowLogger, &$siteRefs, &$seenSites): void {
-            $meta = erpBuildSiteRecord($r, $structureMap, $mountMap, $sourceCompany);
+        $processSite = function (array $r) use ($sourceCompany, $structureMap, $mountMap, $accountMap, $recordIssue, $writeRow, $log, $rowLogger, &$siteRefs, &$seenSites): void {
             $rowIssues = [];
             $recordLog = $rowLogger($rowIssues, $log);
+            $sheet = (string)($r['_hoja'] ?? '');
+            $site = (string)erpRaw($r['IdSitio'] ?? null);
+            $sub = (string)erpRaw($r['SubSitio'] ?? null);
+            if (($r['_clave_sitio_fallback'] ?? null) === 'directorio') {
+                $recordLog('clave_sitio_derivada_de_directorio', 'Sitios.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $site . '/' . $sub, 'IdSitio se derivó del prefijo numérico de Directorio; SubSitio se asignó a 0.');
+            }
+            $mappedAccounts = erpMapSourceAccountFields($r, $sourceCompany[$sheet], ['IdCliente'], $accountMap, $recordLog, 'Sitios.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $site . '/' . $sub);
+            $meta = erpBuildSiteRecord($mappedAccounts['record'], $structureMap, $mountMap, $sourceCompany);
             $naturalKey = $meta['natural_key'];
             if (isset($seenSites[$naturalKey])) {
                 $recordLog('clave_destino_duplicada', 'Sitios.xlsx', $meta['sheet'], $r['_fila_origen'] ?? null, $meta['source_key'], 'Hay más de un registro de origen con esta clave destino.', true);
+                $estado = 'error'; $accion = 'omitir'; $idDestino = null; $siteRef = null;
+            } elseif (!$mappedAccounts['valid']) {
                 $estado = 'error'; $accion = 'omitir'; $idDestino = null; $siteRef = null;
             } else {
                 $seenSites[$naturalKey] = true;
@@ -900,7 +1246,7 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
         }
 
         $projectRefs = [];
-        $processProject = function (array $r) use ($pdo, $sourceCompany, $typeProjectMap, $stateMap, $lineIndefinida, $recordIssue, $writeRow, $log, $rowLogger, &$siteRefs, &$projectRefs, &$seenProjects): void {
+        $processProject = function (array $r) use ($pdo, $sourceCompany, $typeProjectMap, $stateMap, $lineIndefinida, $accountMap, $recordIssue, $writeRow, $log, $rowLogger, &$siteRefs, &$projectRefs, &$seenProjects): void {
             $rowIssues = [];
             $recordLog = $rowLogger($rowIssues, $log);
             $sheet = (string)$r['_hoja'];
@@ -908,10 +1254,12 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
             $sub = (string)erpRaw($r['SubSitio'] ?? null);
             $number = (string)erpRaw($r['NumeroDeTrabajo'] ?? null);
             $sourceKey = implode('|', [$sheet, $site, $sub, $number]);
+            $mappedAccounts = erpMapSourceAccountFields($r, $sourceCompany[$sheet], ['IdCliente', 'IdGerente'], $accountMap, $recordLog, 'Trabajos.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceKey);
             $siteKey = implode('|', [$sheet, $site, $sub]);
             $siteRef = $siteRefs[$siteKey] ?? null;
-            if ($siteRef === null) {
-                $recordLog('sitio_origen_sin_equivalencia', 'Trabajos.xlsx', $sheet, $r['_fila_origen'] ?? null, $sourceKey, 'No se encontró el sitio/subsitio destino.', true);
+            $siteMissing = $siteRef === null;
+            if ($siteMissing) {
+                $recordLog('sitio_origen_sin_equivalencia', 'Trabajos.xlsx', $sheet, $r['_fila_origen'] ?? null, $sourceKey, 'No se encontró el sitio/subsitio destino; el proyecto se conservará como omitido.', false);
             }
             $sourceTypeId = (string)erpRaw($r['IdTipoTrabajo'] ?? null);
             $sourceStateId = (string)erpRaw($r['IdEstadoOperativoTrabajo'] ?? null);
@@ -923,12 +1271,12 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
             if ($userName !== null && $userId === null) {
                 $recordLog('usuario_proyecto_sin_coincidencia', 'Trabajos.xlsx', $sheet, $r['_fila_origen'] ?? null, $sourceKey, 'id_usuario quedará NULL; se conserva el texto en usuario_origen.');
             }
-            $meta = erpBuildProjectRecord($r, $siteRef, $typeProjectMap, $stateMap, $lineIndefinida, $userId, $sourceCompany);
+            $meta = erpBuildProjectRecord($mappedAccounts['record'], $siteRef, $typeProjectMap, $stateMap, $lineIndefinida, $userId, $sourceCompany);
             $duplicate = $siteRef !== null && isset($seenProjects[$meta['natural_key']]);
             if ($duplicate) {
                 $recordLog('duplicado_destino', 'proyectos', $sheet, $r['_fila_origen'] ?? null, $sourceKey, 'Hay más de un registro de origen con esta clave destino.', true);
             }
-            if ($duplicate || erpPreviewHasBlockingIssues($rowIssues)) {
+            if ($siteMissing || $duplicate || erpPreviewHasBlockingIssues($rowIssues)) {
                 $estado = 'error'; $accion = 'omitir'; $idDestino = null; $projectRef = null;
             } else {
                 $seenProjects[$meta['natural_key']] = true;
@@ -941,17 +1289,20 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
             erpForEachLogicalRecord($excelDir . DIRECTORY_SEPARATOR . 'Trabajos.xlsx', $sheet, ['Sitio', 'SubSitio', 'NumeroDeTrabajo'], ['Descripcion', 'DatosDeEntrada', 'DatosAdicionales', 'DatosAdicionales2'], $processProject, $recordIssue);
         }
 
-        $processBudget = function (array $r) use ($pdo, $sourceCompany, $desconocidoUser, $recordIssue, $writeRow, $log, $rowLogger, &$seenBudgets): void {
+        $processBudget = function (array $r) use ($pdo, $sourceCompany, $desconocidoUser, $accountMap, $recordIssue, $writeRow, $log, $rowLogger, &$seenBudgets): void {
             if (erpIsExcludedBudgetRecord($r)) return;
             $rowIssues = [];
             $recordLog = $rowLogger($rowIssues, $log);
             $sheet = (string)$r['_hoja'];
+            $number = (string)erpRaw($r['Numero'] ?? null);
+            $revision = (string)erpRaw($r['Revision'] ?? null);
+            $mappedAccounts = erpMapSourceAccountFields($r, $sourceCompany[$sheet], ['IdCliente'], $accountMap, $recordLog, 'Cotizaciones.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $number . '/' . $revision);
             $emisor = erpRaw($r['Emisor'] ?? null);
             $mappedUserId = erpResolveAccountUser($pdo, $emisor);
             if ($emisor !== null && $mappedUserId === null) {
-                $recordLog('emisor_sin_coincidencia_unica', 'Cotizaciones.xlsx', $sheet, $r['_fila_origen'] ?? null, (string)erpRaw($r['Numero'] ?? null), 'Se asignó usuarios.id=29 y se conserva el texto en emisor_origen.');
+                $recordLog('emisor_sin_coincidencia_unica', 'Cotizaciones.xlsx', $sheet, $r['_fila_origen'] ?? null, (string)erpRaw($r['Numero'] ?? null), 'Se asignó usuarios.id=' . $desconocidoUser . ' (Desconocido) y se conserva el texto en emisor_origen.');
             }
-            $meta = erpBuildBudgetRecord($r, $mappedUserId, $desconocidoUser, $sourceCompany);
+            $meta = erpBuildBudgetRecord($mappedAccounts['record'], $mappedUserId, $desconocidoUser, $sourceCompany);
             if ($meta === null) return;
             $duplicate = isset($seenBudgets[$meta['natural_key']]);
             if ($duplicate) {
@@ -969,30 +1320,32 @@ function erpRunPreview(PDO $pdo, string $excelDir, string $scriptDir, string $ru
             erpForEachLogicalRecord($excelDir . DIRECTORY_SEPARATOR . 'Cotizaciones.xlsx', $sheet, ['Numero', 'Revision'], ['Descripcion', 'Observaciones'], $processBudget, $recordIssue);
         }
 
-        $processTask = function (array $r) use ($sourceCompany, $taskTypeMap, $sectorUnknown, $recordIssue, $writeRow, $log, $rowLogger, &$projectRefs, &$seenTasks): void {
+        $processTask = function (array $r) use ($sourceCompany, $taskTypeMap, $sectorUnknown, $accountMap, $recordIssue, $writeRow, $log, $rowLogger, &$projectRefs, &$seenTasks): void {
             $rowIssues = [];
             $recordLog = $rowLogger($rowIssues, $log);
             $sheet = (string)$r['_hoja'];
             $sourceTaskId = (string)erpRaw($r['IdTareaDeTrabajo'] ?? null);
+            $mappedAccounts = erpMapSourceAccountFields($r, $sourceCompany[$sheet], ['IdRecurso', 'IdCoordinador'], $accountMap, $recordLog, 'Tareas de Trabajos.xlsx', $sheet, (int)($r['_fila_origen'] ?? 0), $sourceTaskId);
             $site = (string)erpRaw($r['Sitio'] ?? null);
             $sub = (string)erpRaw($r['SubSitio'] ?? null);
             $job = (string)erpRaw($r['NumeroDeTrabajo'] ?? null);
             $projectKey = implode('|', [$sheet, $site, $sub, $job]);
             $projectRef = $projectRefs[$projectKey] ?? null;
-            if ($projectRef === null) {
-                $recordLog('proyecto_origen_sin_equivalencia', 'Tareas de Trabajos.xlsx', $sheet, $r['_fila_origen'] ?? null, $sourceTaskId, 'No se encontró el proyecto destino.', true);
+            $projectMissing = $projectRef === null;
+            if ($projectMissing) {
+                $recordLog('proyecto_origen_sin_equivalencia', 'Tareas de Trabajos.xlsx', $sheet, $r['_fila_origen'] ?? null, $sourceTaskId, 'No se encontró el proyecto destino; la tarea se conservará como omitida.', false);
             }
             $oldType = (string)erpRaw($r['IdTipoTarea'] ?? null);
             $typeId = $taskTypeMap[$sheet][$oldType] ?? null;
             if ($typeId === null) {
                 $recordLog('tipo_tarea_sin_equivalencia', 'Tareas de Trabajos.xlsx', $sheet, $r['_fila_origen'] ?? null, $sourceTaskId, 'No se resolvió el tipo de tarea.', true);
             }
-            $meta = erpBuildTaskRecord($r, $projectRef, $typeId, $sectorUnknown, $sourceCompany);
+            $meta = erpBuildTaskRecord($mappedAccounts['record'], $projectRef, $typeId, $sectorUnknown, $sourceCompany);
             $duplicate = isset($seenTasks[$meta['natural_key']]);
             if ($duplicate) {
                 $recordLog('duplicado_destino', 'tareas', $sheet, $r['_fila_origen'] ?? null, $meta['natural_key'], 'Hay más de un registro de origen con esta clave destino.', true);
             }
-            if ($duplicate || erpPreviewHasBlockingIssues($rowIssues)) {
+            if ($projectMissing || $duplicate || erpPreviewHasBlockingIssues($rowIssues)) {
                 $estado = 'error'; $accion = 'omitir'; $idDestino = null;
             } else {
                 $seenTasks[$meta['natural_key']] = true;

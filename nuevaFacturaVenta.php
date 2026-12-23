@@ -726,14 +726,15 @@ if ($editMode && $editId) {
       $clienteLabel = $q->fetchColumn() ?: '';
     }
     if ($idProyectoVal) {
-      $q = $pdo->prepare("SELECT p.id, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre
-                           FROM proyectos p
-                           INNER JOIN sitios s ON s.id = p.id_sitio
-                           WHERE p.id = ?");
+       $q = $pdo->prepare("SELECT p.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre
+                            FROM proyectos p
+                            INNER JOIN sitios s ON s.id = p.id_sitio
+                            INNER JOIN empresas e ON e.id = s.id_empresa
+                            WHERE p.id = ?");
       $q->execute([$idProyectoVal]);
       $proj = $q->fetch(PDO::FETCH_ASSOC);
       if ($proj) {
-        $proyectoLabel = $proj['nro_sitio'] . '-' . $proj['nro_subsitio'] . '-' . $proj['nro'] . ': ' . htmlspecialchars($proj['nombre']);
+         $proyectoLabel = htmlspecialchars($proj['empresa'] . ' | ' . $proj['nro_sitio'] . '-' . $proj['nro_subsitio'] . '-' . $proj['nro'] . ': ' . $proj['nombre'], ENT_QUOTES, 'UTF-8');
       }
     }
 
@@ -863,14 +864,15 @@ if ($editMode && $editId) {
       $empresaLabel = $q->fetchColumn() ?: '';
     }
     if (!empty($_GET['id_proyecto'])) {
-      $q = $pdo->prepare("SELECT p.id, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre
+       $q = $pdo->prepare("SELECT p.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre
                             FROM proyectos p
                             INNER JOIN sitios s ON s.id = p.id_sitio
+                            INNER JOIN empresas e ON e.id = s.id_empresa
                             WHERE p.id = ?");
       $q->execute([intval($_GET['id_proyecto'])]);
       $proj = $q->fetch(PDO::FETCH_ASSOC);
       if ($proj) {
-        $proyectoLabel = $proj['nro_sitio'] . '-' . $proj['nro_subsitio'] . '-' . $proj['nro'] . ': ' . htmlspecialchars($proj['nombre']);
+         $proyectoLabel = htmlspecialchars($proj['empresa'] . ' | ' . $proj['nro_sitio'] . '-' . $proj['nro_subsitio'] . '-' . $proj['nro'] . ': ' . $proj['nombre'], ENT_QUOTES, 'UTF-8');
       }
     }
     Database::disconnect();

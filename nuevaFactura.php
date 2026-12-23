@@ -406,13 +406,14 @@ if ($vista === 'venta') {
                               <option value="">Seleccione...</option>
                               <?php
                               $pdo = Database::connect();
-                              $q = $pdo->prepare("SELECT p.id, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre
+                              $q = $pdo->prepare("SELECT p.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre
                                                 FROM proyectos p
                                                 INNER JOIN sitios s ON s.id = p.id_sitio
+                                                INNER JOIN empresas e ON e.id = s.id_empresa
                                                 WHERE p.anulado = 0 ORDER BY p.nro DESC");
                               $q->execute();
                               while ($f = $q->fetch(PDO::FETCH_ASSOC)) {
-                                $label = $f['nro_sitio'] . '-' . $f['nro_subsitio'] . '-' . $f['nro'] . ': ' . htmlspecialchars($f['nombre']);
+                                $label = htmlspecialchars($f['empresa'] . ' | ' . $f['nro_sitio'] . '-' . $f['nro_subsitio'] . '-' . $f['nro'] . ': ' . $f['nombre'], ENT_QUOTES, 'UTF-8');
                                 $proyectoSeleccionado = (int)($_POST['id_proyecto'] ?? $facturaData['id_proyecto'] ?? 0) === (int)$f['id'] ? ' selected' : '';
                                 echo "<option value='{$f['id']}'$proyectoSeleccionado>$label</option>";
                               }

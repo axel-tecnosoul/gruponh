@@ -16,31 +16,36 @@
         $pdo = Database::connect();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-		$idSitioPadre = null;
-		if (!empty($_POST['id_sitio_superior'])) {
-			$idSitioPadre = $_POST['id_sitio_superior'];
+		try {
+			$pdo->beginTransaction();
+			$idSitio = (int)($_POST['id_sitio'] ?? 0);
+			$siteQuery = $pdo->prepare('SELECT `id` FROM `sitios` WHERE `id` = ? FOR UPDATE');
+			$siteQuery->execute([$idSitio]);
+			if ($siteQuery->fetchColumn() === false) throw new RuntimeException('Seleccione un sitio válido para el proyecto.');
+
+			$nextNumber = $pdo->prepare('SELECT COALESCE(MAX(`nro`), 0) + 1 FROM `proyectos` WHERE `id_sitio` = ?');
+			$nextNumber->execute([$idSitio]);
+			$nroProyecto = (int)$nextNumber->fetchColumn();
+
+			$sql = "INSERT INTO `proyectos`(`id_sitio`, `descripcion`, `id_tipo_proyecto`, `observaciones`, `solicitante`, `fecha_pedido`, `fecha_entrega`, `id_estado_proyecto`, `id_usuario`, `informacion_entrada`, `id_gerente`, `id_linea_negocio`, `anulado`, `id_cliente`, `nombre`, `tags`, `nro`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)";
+			$q = $pdo->prepare($sql);
+			$q->execute([$idSitio,$_POST['descripcion'],$_POST['id_tipo_proyecto'],$_POST['observaciones'],$_POST['solicitante'],$_POST['fecha_pedido'],$_POST['fecha_entrega'],$_POST['id_estado_proyecto'],$_SESSION['user']['id'],$_POST['informacion_entrada'],$_POST['id_gerente'],$_POST['id_linea_negocio'],$_POST['id_cliente'],$_POST['nombre'],$_POST['tags'],$nroProyecto]);
+			$id = (int)$pdo->lastInsertId();
+
+			$detailsQuery = $pdo->prepare('SELECT s.`nro_sitio`, s.`nro_subsitio`, p.`nro`, p.`nombre` FROM `proyectos` p INNER JOIN `sitios` s ON s.`id` = p.`id_sitio` WHERE p.`id` = ?');
+			$detailsQuery->execute([$id]);
+			$data = $detailsQuery->fetch(PDO::FETCH_ASSOC);
+			$descripcionProyecto = $data['nro_sitio'] . " - " . $data['nro_subsitio'] . " - " . $data['nro'] . " - " . $data['nombre'];
+
+			$logInsert = $pdo->prepare("INSERT INTO `logs` (`fecha_hora`, `id_usuario`, `detalle_accion`, `modulo`, `link`) VALUES (NOW(), ?, 'Nuevo Proyecto', 'Proyectos', ?)");
+			$logInsert->execute([$_SESSION['user']['id'], 'verProyecto.php?id=' . $id]);
+			$pdo->commit();
+		} catch (Throwable $exception) {
+			if ($pdo->inTransaction()) $pdo->rollBack();
+			Database::disconnect();
+			http_response_code(400);
+			exit('No se pudo crear el proyecto: ' . htmlspecialchars($exception->getMessage(), ENT_QUOTES, 'UTF-8'));
 		}
-		
-		$sql = "SELECT max(nro) max_nro FROM `proyectos` WHERE id_sitio = ? ";
-		$q = $pdo->prepare($sql);
-		$q->execute([$_POST['id_sitio']]);
-		$data = $q->fetch(PDO::FETCH_ASSOC);
-		$nroProyecto = $data['max_nro']+1;
-
-		$sql = "INSERT INTO `proyectos`(`id_sitio`, `descripcion`, `id_tipo_proyecto`, `observaciones`, `solicitante`, `fecha_pedido`, `fecha_entrega`, `id_estado_proyecto`, `id_usuario`, `informacion_entrada`, `id_gerente`, `id_linea_negocio`, `anulado`, `id_cliente`, `nombre`, `tags`, `nro`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)";
-		$q = $pdo->prepare($sql);		   
-		$q->execute([$_POST['id_sitio'],$_POST['descripcion'],$_POST['id_tipo_proyecto'],$_POST['observaciones'],$_POST['solicitante'],$_POST['fecha_pedido'],$_POST['fecha_entrega'],$_POST['id_estado_proyecto'],$_SESSION['user']['id'],$_POST['informacion_entrada'],$_POST['id_gerente'],$_POST['id_linea_negocio'],$_POST['id_cliente'],$_POST['nombre'],$_POST['tags'],$nroProyecto]);
-		$id = $pdo->lastInsertId();
-		
-		$sql = "select s.nro_sitio, s.nro_subsitio, p.nro, p.nombre from proyectos p inner join sitios s on s.id = p.id_sitio where p.id = ? ";
-		$q = $pdo->prepare($sql);
-		$q->execute([$id]);
-		$data = $q->fetch(PDO::FETCH_ASSOC);
-		$descripcionProyecto = $data['nro_sitio']." - ".$data['nro_subsitio']." - ".$data['nro']." - ".$data['nombre'];
-
-		$sql = "INSERT INTO logs(`fecha_hora`, `id_usuario`, `detalle_accion`,`modulo`,link) VALUES (now(),?,'Nuevo Proyecto','Proyectos','verProyecto.php?id=$id')";
-		$q = $pdo->prepare($sql);
-		$q->execute(array($_SESSION['user']['id']));
 		
 		$sql = "SELECT valor FROM `parametros` WHERE id = 1 ";
 		$q = $pdo->prepare($sql);
@@ -157,18 +162,15 @@
 							<?php
 							$pdo = Database::connect();
 							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-							$sqlZon = "SELECT `id`, `nombre`,nro_sitio,nro_subsitio FROM `sitios` WHERE 1 ";
+			$sqlZon = "SELECT s.`id`, s.`nombre`, s.`nro_sitio`, s.`nro_subsitio`, e.`empresa` FROM `sitios` s INNER JOIN `empresas` e ON e.`id` = s.`id_empresa` ORDER BY e.`empresa`, s.`nro_sitio`, s.`nro_subsitio`";
 							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['id']."'";
-								if (!empty($_GET['idSitio'])) {
-									if ($_GET['idSitio'] == $fila['id']) {
-										echo " selected ";
-									}
-								}
-								echo ">".$fila['nombre'].' ('.$fila['nro_sitio'].' / '.$fila['nro_subsitio'].")</option>";
-							}
+			$q->execute();
+			while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
+				$selectedSite = !empty($_GET['idSitio']) && (int)$_GET['idSitio'] === (int)$fila['id'];
+				?>
+				<option value="<?=htmlspecialchars((string)$fila['id'], ENT_QUOTES, 'UTF-8')?>" <?=$selectedSite ? 'selected' : ''?>><?=htmlspecialchars((string)$fila['empresa'] . ' — ' . $fila['nombre'] . ' (' . $fila['nro_sitio'] . ' / ' . $fila['nro_subsitio'] . ')', ENT_QUOTES, 'UTF-8')?></option>
+				<?php
+			}
 							Database::disconnect();
 							?>
 							</select>
