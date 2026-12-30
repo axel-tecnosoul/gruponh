@@ -7,29 +7,29 @@
     
     require 'database.php';
 
-    $id = null;
-    if (!empty($_GET['id'])) {
-        $id = $_REQUEST['id'];
+    $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
+    if (!$id || $id < 1) {
+        header('Location: listarSitios.php');
+        exit;
     }
-    
-    if (null==$id) {
-        header("Location: listarSitios.php");
+    $pdo = Database::connect();
+    $consulta = $pdo->prepare('SELECT s.*, e.empresa, c.nombre AS duenio, p.nombre AS pais
+        FROM sitios s JOIN empresas e ON e.id = s.id_empresa
+        LEFT JOIN cuentas c ON c.id = s.id_cuenta_duenio
+        LEFT JOIN paises p ON p.id = s.id_pais WHERE s.id = ?');
+    $consulta->execute([$id]);
+    $data = $consulta->fetch(PDO::FETCH_ASSOC);
+    Database::disconnect();
+    if (!$data) {
+        header('Location: listarSitios.php');
+        exit;
     }
-    
-    if (!empty($_POST)) {
-        
-    } else {
-        $pdo = Database::connect();
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $sql = "SELECT `id`, `id_sitio_superior`, `nombre`, `direccion`, `latitud`, `longitud`, `observaciones`, `id_pais`, `id_provincia`, `id_localidad`, `id_tipo_estructura`, `altura`, `ancho_cara`, `peso_estructura`, `id_tipo_montaje`, `paso`, `beta`, `rugosidad`, `id_cuenta_duenio`, `nro_subsitio`, `nro_sitio`, `id_empresa` FROM `sitios` WHERE id = ? ";
-        $q = $pdo->prepare($sql);
-        $q->execute([$id]);
-        $data = $q->fetch(PDO::FETCH_ASSOC);
-        
-        Database::disconnect();
+    $pais = $data['pais'] ?? 'Sin país';
+    if ($data['pais'] === null && $data['id_pais'] !== null) {
+        $pais = 'País pendiente (' . (int)$data['id_pais'] . ')';
     }
-    
-?>
+    $mostrarMapa = is_numeric($data['latitud']) && is_numeric($data['longitud'])
+        && abs((float)$data['latitud']) <= 90 && abs((float)$data['longitud']) <= 180; ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -65,101 +65,55 @@
               <div class="col-sm-12">
                 <div class="card">
                   <div class="card-header">
-                    <h5><?=$ubicacion?></h5>
+                    <h5>
+                        <?=escaparHtml($ubicacion)?><?php
+                        if (empty($data['activo'])) { ?>
+                            <span class="badge badge-secondary">Inactivo</span><?php
+                        } ?>
+                    </h5>
                   </div>
 				  <form class="form theme-form" role="form" method="post" action="#">
                     <div class="card-body">
                       <div class="row">
                         <div class="col">
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Empresa(*)</label>
-							<div class="col-sm-9">
-							<select name="id_empresa" id="id_empresa" class="js-example-basic-single col-sm-12" disabled="disabled">
-							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-							$sqlZon = "SELECT `id`, `empresa` FROM `empresas` WHERE 1";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['id']."'";
-								if ($fila['id'] == $data['id_empresa']) {
-									echo " selected ";
-								}
-								echo ">".$fila['empresa']."</option>";
-							}
-							Database::disconnect();
-							?>
-							</select>
-							</div>
-							</div>
+                            <div class="form-group row">
+                                <span class="col-sm-3 col-form-label">Empresa</span>
+                                <div class="col-sm-9">
+                                    <p class="form-control-plaintext mb-0"><?=escaparHtml($data['empresa'])?></p>
+                                </div>
+                            </div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Nombre Sitio</label>
-							<div class="col-sm-9"><input name="nombre" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['nombre']; ?>"></div>
+							<div class="col-sm-9"><input name="nombre" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['nombre'] ?? '')?>"></div>
 							</div>
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Dueño(*)</label>
-							<div class="col-sm-9">
-							<select name="id_cuenta_duenio" id="id_cuenta_duenio" class="js-example-basic-single col-sm-12" disabled="disabled">
-							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-							$sqlZon = "SELECT `id`, `nombre` FROM `cuentas` WHERE (id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta = 1)) and activo = 1 and anulado = 0";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['id']."'";
-								if ($fila['id'] == $data['id_cuenta_duenio']) {
-									echo " selected ";
-								}
-								echo ">".$fila['nombre']."</option>";
-							}
-							Database::disconnect();
-							?>
-							</select>
-							</div>
-							</div>
+                            <div class="form-group row">
+                                <span class="col-sm-3 col-form-label">Dueño</span>
+                                <div class="col-sm-9">
+                                    <p class="form-control-plaintext mb-0"><?=escaparHtml($data['duenio'] ?? 'Sin cuenta asignada')?></p>
+                                </div>
+                            </div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Dirección</label>
-							<div class="col-sm-9"><input name="direccion" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['direccion']; ?>"></div>
+							<div class="col-sm-9"><input name="direccion" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['direccion'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Latitud</label>
-							<div class="col-sm-9"><input name="latitud" type="text" maxlength="99" class="form-control" value="<?php echo $data['latitud']; ?>"></div>
+							<div class="col-sm-9"><input name="latitud" type="text" maxlength="99" class="form-control" value="<?=escaparHtml($data['latitud'])?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Longitud</label>
-							<div class="col-sm-9"><input name="longitud" type="text" maxlength="99" class="form-control" value="<?php echo $data['longitud']; ?>"></div>
+							<div class="col-sm-9"><input name="longitud" type="text" maxlength="99" class="form-control" value="<?=escaparHtml($data['longitud'])?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Observaciones</label>
-							<div class="col-sm-9"><textarea name="observaciones" class="form-control"><?php echo $data['observaciones']; ?></textarea></div>
+							<div class="col-sm-9"><textarea name="observaciones" class="form-control"><?=escaparHtml($data['observaciones'] ?? '')?></textarea></div>
 							</div>
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">País</label>
-							<div class="col-sm-9">
-							<select name="id_pais" id="id_pais" class="js-example-basic-single col-sm-12" required="required">
-							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-							$sqlZon = "SELECT `id`, `nombre` FROM `paises` WHERE 1";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['id']."'";
-								if ($fila['id'] == $data['id_pais']) {
-                                        echo " selected ";
-								}
-								echo ">".$fila['nombre']."</option>";
-							}
-							Database::disconnect();
-							?>
-							</select>
-							</div>
-							</div>
+                            <div class="form-group row">
+                                <span class="col-sm-3 col-form-label">País</span>
+                                <div class="col-sm-9">
+                                    <p class="form-control-plaintext mb-0"><?=escaparHtml($pais)?></p>
+                                </div>
+                            </div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Provincia</label>
 							<div class="col-sm-9">
@@ -231,15 +185,15 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Altura</label>
-							<div class="col-sm-9"><input name="altura" type="number" step="0.01" class="form-control" required="required" value="<?php echo $data['altura']; ?>"></div>
+							<div class="col-sm-9"><input name="altura" type="number" step="0.01" class="form-control" required="required" value="<?=escaparHtml($data['altura'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Ancho Cara</label>
-							<div class="col-sm-9"><input name="ancho_cara" type="number" step="0.01" class="form-control" required="required" value="<?php echo $data['ancho_cara']; ?>"></div>
+							<div class="col-sm-9"><input name="ancho_cara" type="number" step="0.01" class="form-control" required="required" value="<?=escaparHtml($data['ancho_cara'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Peso Estructura</label>
-							<div class="col-sm-9"><input name="peso_estructura" type="number" step="0.01" class="form-control" required="required" value="<?php echo $data['peso_estructura']; ?>"></div>
+							<div class="col-sm-9"><input name="peso_estructura" type="number" step="0.01" class="form-control" required="required" value="<?=escaparHtml($data['peso_estructura'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Tipo Montante</label>
@@ -266,15 +220,15 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Paso</label>
-							<div class="col-sm-9"><input name="paso" type="number" step="0.01" class="form-control" required="required" value="<?php echo $data['paso']; ?>"></div>
+							<div class="col-sm-9"><input name="paso" type="number" step="0.01" class="form-control" required="required" value="<?=escaparHtml($data['paso'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Beta</label>
-							<div class="col-sm-9"><input name="beta" type="number" step="0.01" class="form-control" required="required" value="<?php echo $data['beta']; ?>"></div>
+							<div class="col-sm-9"><input name="beta" type="number" step="0.01" class="form-control" required="required" value="<?=escaparHtml($data['beta'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Rugosidad</label>
-							<div class="col-sm-9"><input name="rugosidad" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['rugosidad']; ?>"></div>
+							<div class="col-sm-9"><input name="rugosidad" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['rugosidad'] ?? '')?>"></div>
 							</div>	
 							<div class="form-group row">
 							<div class="col-sm-12">
@@ -308,19 +262,21 @@
 							  </table>
 							</div>
 							</div>
-							<div class="col-xl-12">
-							<div class="card">
-							  <div class="card-body">
-								<div id="mapContainer"></div>
-							  </div>
-							</div>
-						  </div>
+                        <?php if ($mostrarMapa) { ?>
+                            <div class="col-xl-12">
+                                <div class="card">
+                                    <div class="card-body">
+                                        <div id="mapContainer"></div>
+                                    </div>
+                                </div>
+                            </div><?php
+                        } ?>
                         </div>
                       </div>
                     </div>
                     <div class="card-footer">
                       <div class="col-sm-9 offset-sm-3">
-						<a onclick="document.location.href='listarSitios.php'" class="btn btn-light">Volver</a>
+						<a href="listarSitios.php?volver=1" class="btn btn-light">Volver</a>
                       </div>
                     </div>
                   </form>
@@ -353,6 +309,7 @@
     <script src="assets/js/tooltip-init.js"></script>
     <script src="assets/js/typeahead-search/handlebars.js"></script>
     <script src="assets/js/typeahead-search/typeahead-custom.js"></script>
+    <?php if ($mostrarMapa) { ?>
 	<script src="https://js.api.here.com/v3/3.1/mapsjs-core.js"></script>
     <script src="https://js.api.here.com/v3/3.1/mapsjs-service.js"></script>
     <script src="https://js.api.here.com/v3/3.1/mapsjs-ui.js"></script>
@@ -368,7 +325,7 @@
 
 	// map12
 	function addMarkersToMap(map) {
-	  var parisMarker = new H.map.Marker({lat:<?php echo $data['latitud']; ?>, lng:<?php echo $data['longitud']; ?>});
+	  var parisMarker = new H.map.Marker({lat:<?=json_encode((float)$data['latitud'])?>, lng:<?=json_encode((float)$data['longitud'])?>});
 	  map.addObject(parisMarker);
 	}
 
@@ -378,7 +335,7 @@
         defaultLayers.vector.normal.map,  // Tipo de mapa (mapa base normal en vector)
         {
             zoom: 11,  // Nivel de zoom inicial
-            center: {lat:<?php echo $data['latitud']; ?>, lng:<?php echo $data['longitud']; ?>} // Coordenadas iniciales (Berlín en este caso)
+            center: {lat:<?=json_encode((float)$data['latitud'])?>, lng:<?=json_encode((float)$data['longitud'])?>} // Coordenadas iniciales (Berlín en este caso)
         }
     );
 
@@ -390,6 +347,7 @@
 	
 	addMarkersToMap(map);
 </script>
+    <?php } ?>
     <!-- Plugins JS Ends-->
     <!-- Theme js-->
     <script src="assets/js/script.js"></script>

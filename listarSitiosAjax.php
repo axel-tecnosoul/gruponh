@@ -1,83 +1,47 @@
 <?php
-require("config.php");
-include 'database.php';
-
-$aContactos=[];
+require 'config.php';
+require 'database.php';
+require_once __DIR__ . '/gestionComercial.php';
 
 $pdo = Database::connect();
-
-$orderBy = " ORDER BY ";
-foreach ($_GET['order'] as $order) {
-  $orderBy .= $order['column'] + 1 . " {$order['dir']}, ";
-}
-
-$orderBy = substr($orderBy, 0, -2);
-
-$columns = $_GET['columns'];
-
-$fields = [ 
-	"s.id", 
-	"s.nro_sitio", 
-	"s.nro_subsitio", 
-	"s.nombre", 
-	"cue.nombre", 
-	"p.nombre", 
-	"pro.provincia", 
-	"loc.localidad", 
-	"s.direccion",
-	"e.empresa"
+[$desde, $parametros] = consultaSitios(filtrosSitios($_GET));
+$campos = [
+    's.id', 'e.empresa', 's.nro_sitio', 's.nro_subsitio', 's.nombre', 's.activo',
+    'cue.nombre', "COALESCE(CONVERT(p.nombre USING utf8mb4), CONCAT('País pendiente (', s.id_pais, ')'))",
+    'prov.provincia', 'loc.localidad', 's.direccion'
 ];
-
-$where = ' 1 ';
-if (!empty($_GET['nro'])) $where .= ' and s.nro_sitio = '.$_GET['nro'].' ';
-if (!empty($_GET['nombre'])) $where .= " and s.nombre like '%".$_GET['nombre']."%' ";
-if (!empty($_GET['cliente'])) $where .= " and cue.nombre like '%".$_GET['cliente']."%' ";
-$adicionales = false;
-
-$length = $_GET['length'];
-$start = $_GET['start'];
-
-$from=" FROM sitios s left join sitios s2 on s2.id = s.id_sitio_superior inner join paises p on p.id = s.id_pais inner join provincias pro on pro.id = s.id_provincia inner join localidades loc on loc.id = s.id_localidad inner join cuentas cue on cue.id = s.id_cuenta_duenio inner join empresas e on e.id = s.id_empresa ";
-
-$countSql = "SELECT count($fields[0]) as Total $from";
-$countSt = $pdo->query($countSql);
-$total = $countSt->fetch()['Total'];
-
-
-$queryFiltered="SELECT COUNT($fields[0]) AS recordsFiltered $from ".($where ? "WHERE $where " : '');
-$resFilterLength = $pdo->query($queryFiltered);
-$recordsFiltered = $resFilterLength->fetch()['recordsFiltered'];
-
-$campos=implode(",", $fields);
-
-$sql = "SELECT $campos $from ".($where ? "WHERE $where " : '')."$orderBy LIMIT $length OFFSET $start";
-
-$st = $pdo->query($sql);
-
-if ($st) {
-  foreach ($pdo->query($sql) as $row) {
-						   
-    $aContactos[]=[
-      $row[0],
-	  $row[9] . ' | ' . $row[1],
-      $row[2],
-      $row[3],
-      $row[4],
-	  $row[5],
-	  $row[6],
-	  $row[7],
-	  $row[8]
-    ];
-  }
-
-  Database::disconnect();
-
-  echo json_encode([
-    'data' => $aContactos,
-    'recordsTotal' => $total,
-    'recordsFiltered' => $recordsFiltered,
-  ]);
-} else {
-  var_dump($pdo->errorInfo());
-  die;
+$orden = [];
+foreach ((array)($_GET['order'] ?? []) as $criterio) {
+    $indice = filter_var($criterio['column'] ?? null, FILTER_VALIDATE_INT);
+    if ($indice !== false && isset($campos[$indice])) {
+        $direccion = 'ASC';
+        if (($criterio['dir'] ?? '') === 'desc') {
+            $direccion = 'DESC';
+        }
+        $orden[] = $campos[$indice] . ' ' . $direccion;
+    }
 }
+$orden[] = 's.id';
+$inicio = max(0, (int)($_GET['start'] ?? 0));
+$cantidad = max(1, min(1000, (int)($_GET['length'] ?? 10)));
+$total = (int)$pdo->query('SELECT COUNT(*) FROM sitios')->fetchColumn();
+$conteo = $pdo->prepare('SELECT COUNT(*)' . $desde);
+$conteo->execute($parametros);
+$filtrados = (int)$conteo->fetchColumn();
+$consulta = $pdo->prepare('SELECT ' . implode(', ', $campos) . $desde . ' ORDER BY ' . implode(', ', $orden) . " LIMIT $cantidad OFFSET $inicio");
+$consulta->execute($parametros);
+$datos = [];
+while ($fila = $consulta->fetch(PDO::FETCH_NUM)) {
+    $fila = array_map('escaparHtml', $fila);
+    $fila[1] = empresaEnColumna($fila[1]);
+    $fila[5] = (int)$fila[5];
+    $datos[] = $fila;
+}
+Database::disconnect();
+header('Content-Type: application/json; charset=utf-8');
+echo json_encode([
+    'draw' => (int)($_GET['draw'] ?? 0),
+    'data' => $datos,
+    'recordsTotal' => $total,
+    'recordsFiltered' => $filtrados
+]);

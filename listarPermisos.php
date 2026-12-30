@@ -51,7 +51,6 @@ require("config.php"); ?>
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT `id`, `permiso` FROM `permisos` WHERE anulado = 0 ";
                             

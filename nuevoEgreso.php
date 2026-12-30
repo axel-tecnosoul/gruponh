@@ -12,9 +12,10 @@
 			header("Location: nuevoEgresoListaCorte.php");
 		} else if ($_POST['id_tipo_egreso'] == 2) {
 			header("Location: nuevoEgresoComputo.php");
-		} else {
-			header("Location: nuevoEgresoPackingList.php");
 		}
+		// else {
+		// 	header("Location: nuevoEgresoPackingList.php");
+		// }
 	}
     
 ?>

@@ -1,4 +1,8 @@
 <?php
+// Archivo histórico. Las posiciones se editan en nuevaListaCortePosiciones.php.
+http_response_code(410);
+exit;
+
 require("config.php");
 if (empty($_SESSION['user'])) {
     header("Location: index.php");
@@ -153,7 +157,7 @@ Database::disconnect();*/
                   <div class="card-header">
                     <h5><?=$ubicacion?></h5>
                   </div>
-					        <form class="form theme-form" role="form" method="post" action="modificarPosicionListaCorte.php?id=<?=$id?>">
+					        <form class="form theme-form" role="form" method="post">
                     <div class="card-body">
                       <div class="row">
                         <div class="form-group col-3">

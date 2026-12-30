@@ -1,6 +1,7 @@
 <?php
 require("config.php");
 include 'database.php';
+require_once __DIR__ . '/gestionComercial.php';
 require_once __DIR__ . '/funciones.php';
 
 $filtrosPresupuesto = [
@@ -46,7 +47,9 @@ if ($filtrosPresupuesto['fecha'] !== '' && $filtrosPresupuesto['fechah'] !== '' 
   $mensajeErrorFiltros = 'La fecha desde no puede ser posterior a la fecha hasta.';
 }
 
-$sql = " SELECT p.id, p.nro, p.nro_revision, e.empresa, date_format(p.fecha,'%d/%m/%y') AS fecha, c.nombre, p.solicitante, p.referencia, p.descripcion, m.moneda, p.monto, p.adjudicado, date_format(p.fecha,'%Y%m%d') FROM presupuestos p inner join cuentas c on c.id = p.id_cuenta inner join monedas m on m.id = p.id_moneda inner join empresas e on e.id = p.id_empresa WHERE p.anulado = 0 ";
+$sql = " SELECT p.id, p.nro, p.nro_revision, e.empresa, date_format(p.fecha,'%d/%m/%y') AS fecha, COALESCE(NULLIF(c.nombre, ''), NULLIF(p.cliente_origen, ''), 'Sin cuenta'), p.solicitante, p.referencia, p.descripcion, m.moneda, p.monto, p.adjudicado, date_format(p.fecha,'%Y%m%d'),
+    EXISTS(SELECT 1" . CLIENTES_PRESUPUESTO_SQL . " AND cli.id = p.id_cuenta)
+    FROM presupuestos p left join cuentas c on c.id = p.id_cuenta inner join monedas m on m.id = p.id_moneda inner join empresas e on e.id = p.id_empresa WHERE p.anulado = 0 ";
 $params = [];
 if ($filtrosPresupuesto['nro'] !== '') {
   $sql .= ' AND p.nro = ?';
@@ -61,7 +64,7 @@ if ($filtrosPresupuesto['fechah'] !== '') {
   $params[] = $filtrosPresupuesto['fechah'];
 }
 if ($filtrosPresupuesto['cliente'] !== '') {
-  $sql .= ' AND c.nombre LIKE ?';
+  $sql .= " AND COALESCE(NULLIF(c.nombre, ''), p.cliente_origen) LIKE ?";
   $params[] = '%' . $filtrosPresupuesto['cliente'] . '%';
 }
 if ($filtrosPresupuesto['id_empresa'] !== '') {
@@ -78,13 +81,34 @@ if ($filtrosPresupuesto['referencia'] !== '') {
   $params[] = '%' . $filtrosPresupuesto['referencia'] . '%';
 }
 
+$_SESSION['token_adjudicar_presupuesto'] ??= bin2hex(random_bytes(32));
 $presupuestos = [];
 if ($mensajeErrorFiltros === '') {
   $pdo = Database::connect();
   $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
   $q = $pdo->prepare($sql);
   $q->execute($params);
-  $presupuestos = $q->fetchAll(PDO::FETCH_BOTH);
+  while ($fila = $q->fetch(PDO::FETCH_NUM)) {
+    $adjudicadoTexto = 'No';
+    if ((int)$fila[11] === 1) {
+      $adjudicadoTexto = 'Si';
+    }
+    $presupuestos[] = [
+      (int)$fila[0],
+      (int)$fila[1],
+      (int)$fila[2],
+      escaparHtml(empresaEnColumna($fila[3])),
+      escaparHtml($fila[4]),
+      escaparHtml($fila[5]),
+      escaparHtml($fila[6]),
+      escaparHtml($fila[7]),
+      escaparHtml($fila[8]),
+      escaparHtml($fila[9]) . ' ' . number_format((float)$fila[10], 2),
+      $adjudicadoTexto,
+      (int)$fila[12],
+      (bool)$fila[13]
+    ];
+  }
   Database::disconnect();
 } ?>
 <!DOCTYPE html>
@@ -120,6 +144,7 @@ if ($mensajeErrorFiltros === '') {
           include_once("head_page.php")?>
           <!-- Container-fluid starts-->
           <div class="container-fluid"><?php
+            include 'avisoComercial.php';
             if ($mensajeErrorFiltros !== '') { ?>
               <div class="alert alert-danger" role="alert"><?=escaparHtml($mensajeErrorFiltros)?></div><?php
             } ?>
@@ -267,28 +292,7 @@ if ($mensajeErrorFiltros === '') {
                               <th>Adj.</th>
                             </tr>
                           </tfoot>
-                        <tbody>
-						<?php
-								foreach ($presupuestos as $row) {
-								  echo '<tr>';
-								  echo '<td class="d-none">'. $row[0] . '</td>';
-								  echo '<td>'. $row[1] . '</td>';
-								  echo '<td>'. $row[2] . '</td>';
-								  echo '<td>'. $row[3] . '</td>';
-								  echo '<td><span style="display: none;">'. $row[12] . '</span>'. $row[4] . '</td>';
-								  echo '<td>'. $row[5] . '</td>';
-								  echo '<td>'. $row[6] . '</td>';
-								  echo '<td>'. $row[7] . '</td>';
-								  echo '<td>'. $row[8] . '</td>';
-								  echo '<td>'. $row[9] . ' ' . number_format($row[10],2). '</td>';
-								  if ($row[11] == 1) {
-									  echo '<td>Si</td>';
-								  } else {
-									  echo '<td>No</td>';
-								  }
-								  echo '</tr>';
-								} ?>
-                          </tbody>
+                        <tbody></tbody>
                         </table>
                       </div>
                     </div>
@@ -320,7 +324,7 @@ if ($mensajeErrorFiltros === '') {
         </div>
       </div>
     </div>
-    <div class="modal fade modal-confirmacion-tabla" id="modalAdjudicar" data-ruta-confirmacion="adjudicarPresupuesto.php" tabindex="-1" role="dialog" aria-labelledby="modalAdjudicarLabel" aria-hidden="true">
+    <div class="modal fade modal-confirmacion-tabla" id="modalAdjudicar" data-ruta-confirmacion="adjudicarPresupuesto.php" data-metodo-confirmacion="post" data-csrf-token="<?=escaparHtml($_SESSION['token_adjudicar_presupuesto'])?>" tabindex="-1" role="dialog" aria-labelledby="modalAdjudicarLabel" aria-hidden="true">
       <div class="modal-dialog" role="document">
         <div class="modal-content">
           <div class="modal-header">
@@ -396,44 +400,43 @@ if ($mensajeErrorFiltros === '') {
             var title = $(this).text();
             $(this).html( '<input type="text" size="'+title.length+'" placeholder="'+title+'" />' );
         } );
-        $('#dataTables-example666').DataTable({
+        // Mantener todos los datos para buscar y exportar, creando solo las filas que se muestran.
+        const table = $('#dataTables-example666').DataTable({
+          data: <?=json_encode($presupuestos, JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR)?>,
+          deferRender: true,
           stateSave: false,
-          //searching: false,//debemos quitar esta linea para que funcione el buscador
-		  dom: 'Bfrtp<"bottom"l>',
+          dom: 'Bfrtp<"bottom"l>',
           responsive: false,
-		  "order": [[0, 'desc']], 
-		  "createdRow": function(row, data, dataIndex) {
-            // Limitar el texto de la columna 0 (Name)
-            var maxLength = 20; // Número máximo de caracteres
-            var cell = $('td', row).eq(8); // Obtener la celda de la primera columna
-            var cellText = cell.text();
-
-            if (cellText.length > maxLength) {
-                var truncatedText = cellText.substring(0, maxLength) + '...';
-                cell.html('<span title="' + cellText + '">' + truncatedText + '</span>');
+          order: [[0, 'desc']],
+          columnDefs: [
+            {
+              targets: 0,
+              className: 'd-none'
+            },
+            {
+              targets: 4,
+              render: function(fecha, tipo, fila) {
+                if (tipo === 'sort' || tipo === 'type') {
+                  return fila[11];
+                }
+                return fecha;
+              }
             }
-			var cell = $('td', row).eq(7); // Obtener la celda de la primera columna
-            var cellText = cell.text();
-
-            if (cellText.length > maxLength) {
-                var truncatedText = cellText.substring(0, maxLength) + '...';
-                cell.html('<span title="' + cellText + '">' + truncatedText + '</span>');
+          ],
+          createdRow: function(fila) {
+            const maximo = 20;
+            for (let indice = 5; indice <= 8; indice++) {
+              const celda = fila.cells[indice];
+              const texto = celda.textContent;
+              if (texto.length > maximo) {
+                const resumen = document.createElement('span');
+                resumen.title = texto;
+                resumen.textContent = texto.slice(0, maximo) + '...';
+                celda.textContent = '';
+                celda.appendChild(resumen);
+              }
             }
-			var cell = $('td', row).eq(6); // Obtener la celda de la primera columna
-            var cellText = cell.text();
-
-            if (cellText.length > maxLength) {
-                var truncatedText = cellText.substring(0, maxLength) + '...';
-                cell.html('<span title="' + cellText + '">' + truncatedText + '</span>');
-            }
-			var cell = $('td', row).eq(5); // Obtener la celda de la primera columna
-            var cellText = cell.text();
-
-            if (cellText.length > maxLength) {
-                var truncatedText = cellText.substring(0, maxLength) + '...';
-                cell.html('<span title="' + cellText + '">' + truncatedText + '</span>');
-            }
-        },
+          },
           language: {
           "decimal": "",
           "emptyTable": "No hay información",
@@ -455,9 +458,6 @@ if ($mensajeErrorFiltros === '') {
           }}
         });
 
-        // DataTable
-        var table = $('#dataTables-example666').DataTable();
-    
         // Apply the search
         table.columns().every( function () {
             var that = this;
@@ -526,32 +526,34 @@ if ($mensajeErrorFiltros === '') {
          
           let target=this.dataset.target;
           if(target==undefined || target=="#"){
-            alert("Por favor un presupuesto NO ADJUDICADO en su última revisión para adjudicar")
+            alert("Seleccioná un presupuesto para cambiar su adjudicación.")
           }
         })	  
 		
         $(document).on("click","#dataTables-example666 tbody tr td", function(){
           var t=$(this).parent();
 
-          let id_presupuesto=t.find("td:first-child").html();
-          let nro_revision = t.find("td:nth-child(3)").html();
-		  let adj = t.find("td:nth-child(11)").html();
+          const datos = table.row(t).data();
+          if (!datos) {
+            return;
+          }
+          const id_presupuesto = datos[0];
+          const nro_revision = datos[2];
+          const adj = datos[10];
 		  
           if(t.hasClass('selected')){
             deselectRow(t);
             $("#link_ver_presupuesto").attr("href","#");
             $("#link_modificar_presupuesto").attr("href","#");
 			$("#link_revisar_presupuesto").attr("href","#");
-			$("#link_adjudicar_presupuesto").attr("href","#");
+			$("#link_adjudicar_presupuesto").attr("data-target", "#");
             $("#link_items_presupuesto").attr("href","#");
             $("#link_items_presupuesto_masivo").attr("href","#");
             $("#link_clonar_presupuesto").attr("data-target","#");
             $("#link_eliminar_presupuesto").attr("data-target","#");
             $("#link_imprimir_presupuesto").attr("href","#");
           }else{
-            table.rows().nodes().each( function (rowNode, index) {
-              $(rowNode).removeClass("selected");
-            });
+            $(table.table().body()).find('tr.selected').removeClass('selected');
             selectRow(t);
             $("#link_ver_presupuesto").attr("href","verPresupuesto.php?id="+id_presupuesto);
             $("#link_modificar_presupuesto").attr("href","modificarPresupuesto.php?id="+id_presupuesto+"&revision="+nro_revision);
@@ -561,16 +563,21 @@ if ($mensajeErrorFiltros === '') {
             $("#link_clonar_presupuesto").attr("data-toggle","modal");
             prepararConfirmacion("#link_clonar_presupuesto", "#modalClonar", "clonarPresupuesto.php?id=" + id_presupuesto, t);
             $("#link_imprimir_presupuesto").attr("href","imprimirPresupuesto.php?id="+id_presupuesto);
-			if (adj == "No") {
-				$("#link_eliminar_presupuesto").attr("data-toggle","modal");
-				prepararConfirmacion("#link_eliminar_presupuesto", "#modalEliminar", "eliminarPresupuesto.php?id=" + id_presupuesto, t);
-				$("#link_adjudicar_presupuesto").attr("data-toggle","modal");
-				prepararConfirmacion("#link_adjudicar_presupuesto", "#modalAdjudicar", "adjudicarPresupuesto.php?id=" + id_presupuesto, t);
-			} else {
-				$("#link_eliminar_presupuesto").attr("data-target","#");
-				$("#link_adjudicar_presupuesto").attr("data-toggle","modal");
-				prepararConfirmacion("#link_adjudicar_presupuesto", "#modalAdjudicar", "adjudicarPresupuesto.php?id=" + id_presupuesto, t);
-			}
+            const adjudicar = adj === 'No';
+            const opciones = {};
+            if (adjudicar) {
+              prepararConfirmacion("#link_eliminar_presupuesto", "#modalEliminar", "eliminarPresupuesto.php?id=" + id_presupuesto, t);
+              opciones.mensaje = '¿Adjudicar el presupuesto seleccionado?';
+              if (!datos[12]) {
+                opciones.bloqueado = true;
+                opciones.mensaje = <?=json_encode(AVISO_ADJUDICAR_CLIENTE, JSON_HEX_TAG | JSON_HEX_AMP)?>;
+              }
+            } else {
+              $("#link_eliminar_presupuesto").attr("data-target", "#");
+              opciones.mensaje = '¿Quitar la adjudicación del presupuesto seleccionado?';
+            }
+            const destino = 'adjudicarPresupuesto.php?id=' + id_presupuesto + '&adjudicado=' + Number(adjudicar);
+            prepararConfirmacion('#link_adjudicar_presupuesto', '#modalAdjudicar', destino, t, opciones);
           }
         });
       } );
@@ -582,7 +589,6 @@ if ($mensajeErrorFiltros === '') {
         t.removeClass('selected');
       }
     </script>
-    <script src="https://cdn.datatables.net/plug-ins/1.10.15/i18n/Spanish.json"></script>
 	<script src="assets/js/select2/select2.full.min.js"></script>
     <script src="assets/js/select2/select2-custom.js"></script>
     <!-- Plugin used-->

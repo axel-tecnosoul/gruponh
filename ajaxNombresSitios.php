@@ -9,6 +9,7 @@
 	//                  y devuelve solo los que coinciden (0 o 1) -> para validar duplicado.
 	header('Content-Type: application/json; charset=utf-8');
 	require 'database.php';
+	require_once __DIR__ . '/gestionComercial.php';
 
 	$pdo = Database::connect();
 	$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -17,7 +18,11 @@
 	$exact = !empty($_GET['exact']) ? 1 : 0;
 	$q = isset($_GET['q']) ? trim((string)$_GET['q']) : '';
 
-	if ($exact) {
+	if (isset($_GET['listado']) && !$exact) {
+    [$desde, $params] = consultaSitios(filtrosSitios($_GET));
+    $sql = 'SELECT DISTINCT s.nombre' . $desde . ' AND s.nombre LIKE ?';
+    $params[] = '%' . $q . '%';
+} elseif ($exact) {
 		// Coincidencia exacta (ignora mayúsculas y espacios) -> para validar duplicado
 		$sql = "SELECT DISTINCT nombre FROM sitios WHERE nro_subsitio = 0 AND LOWER(TRIM(nombre)) = LOWER(TRIM(?))";
 		$params = [$q];

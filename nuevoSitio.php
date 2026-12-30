@@ -6,16 +6,31 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/gestionComercial.php';
+
+    if (!tienePermiso(273)) {
+        http_response_code(403);
+        exit('No tenés permiso para crear sitios.');
+    }
     
+    $idSuperior = filter_var($_GET['id'] ?? $_POST['idSitioSuperior'] ?? 0, FILTER_VALIDATE_INT);
+    if (!$idSuperior || $idSuperior < 1) {
+        $idSuperior = 0;
+    }
     if (!empty($_POST)) {
         
         // insert data
         $pdo = Database::connect();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-		$esSubsitio = !empty($_POST['idSitioSuperior']);
-		$nombreSitio = trim((string)($_POST['nombre'] ?? ''));
-		$idEmpresa = (int)($_POST['id_empresa'] ?? 0);
+		$esSubsitio = $idSuperior > 0;
+		$nombreSitio = textoFiltroComercial($_POST, 'nombre');
+		$idEmpresa = (int)textoFiltroComercial($_POST, 'id_empresa');
+        foreach (['altura', 'ancho_cara', 'peso_estructura', 'paso', 'beta'] as $campo) {
+            if (textoFiltroComercial($_POST, $campo) === '') {
+                $_POST[$campo] = null;
+            }
+        }
 
 		if ($nombreSitio === '') {
 			$errorNombre = 'Debe ingresar un Nombre de Sitio.';
@@ -26,17 +41,18 @@
 				$pdo->beginTransaction();
 
 				if ($esSubsitio) {
-					$selectedSite = $pdo->prepare('SELECT `nro_sitio`, `id_empresa` FROM `sitios` WHERE `id` = ? FOR UPDATE');
-					$selectedSite->execute([(int)$_POST['idSitioSuperior']]);
-					$selected = $selectedSite->fetch(PDO::FETCH_ASSOC);
-					if (!$selected) throw new RuntimeException('No se encontró el sitio padre seleccionado.');
-
+                    $selected = sitioBloqueado($pdo, $idSuperior);
+                    if (!(int)$selected['activo']) {
+                        throw new DomainException('Reactivá el sitio antes de agregar un subsitio.');
+                    }
 					$idEmpresa = (int)$selected['id_empresa'];
 					$nroSitio = (int)$selected['nro_sitio'];
-					$parentQuery = $pdo->prepare('SELECT `id` FROM `sitios` WHERE `id_empresa` = ? AND `nro_sitio` = ? AND `nro_subsitio` = 0 FOR UPDATE');
+                    $parentQuery = $pdo->prepare('SELECT id FROM sitios WHERE id_empresa = ? AND nro_sitio = ? AND nro_subsitio = 0 AND activo = 1 FOR UPDATE');
 					$parentQuery->execute([$idEmpresa, $nroSitio]);
 					$parentIds = $parentQuery->fetchAll(PDO::FETCH_COLUMN);
-					if (count($parentIds) !== 1) throw new RuntimeException('No se pudo identificar un único sitio principal para crear el subsitio.');
+					if (count($parentIds) !== 1) {
+						throw new DomainException('No se pudo identificar un único sitio principal para crear el subsitio.');
+					}
 					$idSitioPadre = (int)$parentIds[0];
 
 					$maxSubsite = $pdo->prepare('SELECT COALESCE(MAX(`nro_subsitio`), 0) FROM `sitios` WHERE `id_empresa` = ? AND `nro_sitio` = ?');
@@ -46,7 +62,9 @@
 				} else {
 					$companyLock = $pdo->prepare('SELECT `id` FROM `empresas` WHERE `id` = ? FOR UPDATE');
 					$companyLock->execute([$idEmpresa]);
-					if ($companyLock->fetchColumn() === false) throw new RuntimeException('Seleccione una empresa válida.');
+					if ($companyLock->fetchColumn() === false) {
+						throw new DomainException('Seleccione una empresa válida.');
+					}
 
 					$idSitioPadre = null;
 					$nroSubsitio = 0;
@@ -56,11 +74,17 @@
 
 					$duplicate = $pdo->prepare('SELECT COUNT(*) FROM `sitios` WHERE `nro_subsitio` = 0 AND LOWER(TRIM(`nombre`)) = LOWER(TRIM(?))');
 					$duplicate->execute([$nombreSitio]);
-					if ((int)$duplicate->fetchColumn() > 0) throw new RuntimeException('Ya existe un sitio principal con ese nombre.');
+					if ((int)$duplicate->fetchColumn() > 0) {
+						throw new DomainException('Ya existe un sitio principal con ese nombre. Revisá también los inactivos.');
+					}
 				}
 
-				if (empty($_POST['id_tipo_montaje'])) $_POST['id_tipo_montaje'] = null;
-				if (empty($_POST['id_tipo_estructura'])) $_POST['id_tipo_estructura'] = null;
+				if (empty($_POST['id_tipo_montaje'])) {
+					$_POST['id_tipo_montaje'] = null;
+				}
+				if (empty($_POST['id_tipo_estructura'])) {
+					$_POST['id_tipo_estructura'] = null;
+				}
 
 				$sql = 'INSERT INTO `sitios` (`id_sitio_superior`, `nombre`, `direccion`, `latitud`, `longitud`, `observaciones`, `id_pais`, `id_provincia`, `id_localidad`, `id_tipo_estructura`, `altura`, `ancho_cara`, `peso_estructura`, `id_tipo_montaje`, `paso`, `beta`, `rugosidad`, `id_cuenta_duenio`, `nro_subsitio`, `nro_sitio`, `id_empresa`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
 				$insert = $pdo->prepare($sql);
@@ -74,10 +98,14 @@
 				header('Location: listarSitios.php');
 				exit;
 			} catch (Throwable $exception) {
-				if ($pdo->inTransaction()) $pdo->rollBack();
-				$errorNombre = $exception->getMessage();
+				if ($pdo->inTransaction()) {
+					$pdo->rollBack();
+				}
+				$errorNombre = mensajeErrorComercial($exception);
 				$data = $_POST;
-				if ($idEmpresa > 0) $data['id_empresa'] = $idEmpresa;
+				if ($idEmpresa > 0) {
+					$data['id_empresa'] = $idEmpresa;
+				}
 				Database::disconnect();
 			}
 		}
@@ -87,19 +115,30 @@
 			Database::disconnect();
 		}
     } else {
-		if (!empty($_GET['id'])) {
+		if ($idSuperior > 0) {
 			$pdo = Database::connect();
 			$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-			$sql = "SELECT `id`, `id_sitio_superior`, `nombre`, `direccion`, `latitud`, `longitud`, `observaciones`, `id_pais`, `id_provincia`, `id_localidad`, `id_tipo_estructura`, `altura`, `ancho_cara`, `peso_estructura`, `id_tipo_montaje`, `paso`, `beta`, `rugosidad`, `id_cuenta_duenio`, `nro_subsitio`, `nro_sitio`, `id_empresa` FROM `sitios` WHERE id = ? ";
+			$sql = "SELECT activo, `id`, `id_sitio_superior`, `nombre`, `direccion`, `latitud`, `longitud`, `observaciones`, `id_pais`, `id_provincia`, `id_localidad`, `id_tipo_estructura`, `altura`, `ancho_cara`, `peso_estructura`, `id_tipo_montaje`, `paso`, `beta`, `rugosidad`, `id_cuenta_duenio`, `nro_subsitio`, `nro_sitio`, `id_empresa` FROM `sitios` WHERE id = ? ";
 			$q = $pdo->prepare($sql);
-			$q->execute([$_GET['id']]);
+			$q->execute([$idSuperior]);
 			$data = $q->fetch(PDO::FETCH_ASSOC);
-			
+            if (!$data || !(int)$data['activo']) {
+                $_SESSION['error_sitio'] = 'Seleccioná un sitio activo para crear un subsitio.';
+                header('Location: listarSitios.php?volver=1');
+                exit;
+            }
 			Database::disconnect();
 		}
 	}
     
-?>
+    $companies = obtenerEmpresasFiltro(Database::connect());
+    Database::disconnect();
+    $selectedCompanyId = (int)($data['id_empresa'] ?? 0);
+    $selectedCompanyName = array_column($companies, 'empresa', 'id')[$selectedCompanyId] ?? '';
+    $placeholderNombre = 'Ingrese el nombre del sitio';
+    if ($idSuperior > 0) {
+        $placeholderNombre = 'Ingrese el nombre del subsitio';
+    } ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -131,41 +170,32 @@
 				<form class="form theme-form" role="form" method="post" action="nuevoSitio.php">
                     <div class="card-body">
 					<?php if (!empty($errorNombre)) { ?>
-                      <div class="alert alert-danger" role="alert"><?php echo $errorNombre; ?></div>
+                      <div class="alert alert-danger" role="alert"><?=escaparHtml($errorNombre)?></div>
 					<?php } ?>
                       <div class="row">
                         <div class="col">
-			<div class="form-group row">
-			<label class="col-sm-3 col-form-label">Empresa(*)</label>
-			<div class="col-sm-9">
-			<?php
-			$pdo = Database::connect();
-			$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-			$companyQuery = $pdo->query('SELECT `id`, `empresa` FROM `empresas` ORDER BY `empresa`');
-			$companies = $companyQuery->fetchAll(PDO::FETCH_ASSOC);
-			Database::disconnect();
-			$selectedCompanyId = (int)($data['id_empresa'] ?? 0);
-			$selectedCompanyName = '';
-			foreach ($companies as $companyRow) {
-				if ((int)$companyRow['id'] === $selectedCompanyId) {
-					$selectedCompanyName = (string)$companyRow['empresa'];
-					break;
-				}
-			}
-			?>
-			<?php if (!empty($_GET['id'])): ?>
-			  <input type="hidden" name="id_empresa" value="<?=htmlspecialchars((string)$selectedCompanyId, ENT_QUOTES, 'UTF-8')?>">
-			  <p class="form-control-plaintext mb-0"><?=htmlspecialchars($selectedCompanyName, ENT_QUOTES, 'UTF-8')?> <span class="text-muted">(heredada del sitio padre)</span></p>
-			<?php else: ?>
-			  <select name="id_empresa" id="id_empresa" class="js-example-basic-single col-sm-12" required="required">
-				<option value="">Seleccione...</option>
-				<?php foreach ($companies as $companyRow): ?>
-				  <option value="<?=htmlspecialchars((string)$companyRow['id'], ENT_QUOTES, 'UTF-8')?>" <?=$selectedCompanyId === (int)$companyRow['id'] ? 'selected' : ''?>><?=htmlspecialchars((string)$companyRow['empresa'], ENT_QUOTES, 'UTF-8')?></option>
-				<?php endforeach; ?>
-			  </select>
-			<?php endif; ?>
-			</div>
-			</div>
+                        <div class="form-group row"><?php
+                            if ($idSuperior > 0) { ?>
+                                <span class="col-sm-3 col-form-label">Empresa</span>
+                                <div class="col-sm-9">
+                                    <input type="hidden" name="id_empresa" value="<?=$selectedCompanyId?>">
+                                    <p class="form-control-plaintext mb-0"><?=escaparHtml($selectedCompanyName)?> <span class="text-muted">(heredada del sitio principal)</span></p>
+                                </div><?php
+                            } else { ?>
+                                <label for="id_empresa" class="col-sm-3 col-form-label">Empresa(*)</label>
+                                <div class="col-sm-9">
+                                    <select name="id_empresa" id="id_empresa" class="js-example-basic-single col-sm-12" required>
+                                        <option value="">Seleccione...</option><?php
+                                        foreach ($companies as $companyRow) { ?>
+                                            <option value="<?=(int)$companyRow['id']?>"<?php
+                                            if ($selectedCompanyId === (int)$companyRow['id']) { ?> selected<?php
+                                            } ?>><?=escaparHtml($companyRow['empresa'])?></option><?php
+                                        } ?>
+                                    </select>
+                                    <small class="form-text text-muted">El número se asigna por empresa. La empresa queda fija al guardar.</small>
+                                </div><?php
+                            } ?>
+                        </div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Nombre Sitio(*)</label>
 							<div class="col-sm-9">
@@ -182,7 +212,7 @@
 							<select name="nombre" id="nombre" class="form-control texto-libre">
 							<option value=""></option>
 							</select>
-							<div class="invalid-feedback" id="nombreFeedback" style="display:none;">Ya existe un sitio con el nombre ingresado.</div>
+							<div class="invalid-feedback" id="nombreFeedback" style="display:none;">Ese nombre ya existe. Revisá también los sitios inactivos.</div>
 							<style>
 								.select2-results__option--disabled { color: #adb5bd !important; cursor: not-allowed; }
 							</style>
@@ -393,7 +423,7 @@
 							<label class="col-sm-3 col-form-label">Rugosidad</label>
 							<div class="col-sm-9"><input name="rugosidad" type="text" maxlength="99" class="form-control" value="<?php if (!empty($data)) echo $data['rugosidad']; ?>"></div>
 							</div>
-							<input type="hidden" name="idSitioSuperior" value="<?php if (!empty($_GET['id'])) echo $_GET['id']; ?>">
+							<input type="hidden" name="idSitioSuperior" value="<?=$idSuperior?>">
                         </div>
                       </div>
                     </div>
@@ -456,9 +486,9 @@
 	var LONGITUD_MAX = 99;
 	var textoBusquedaNombre = "";
 	// En subsitios (nuevoSitio.php?id=X) no se valida nombre duplicado contra sitios principales
-	var EXCLUIR_VALIDACION = <?php echo !empty($_GET['id']) ? "true" : "false"; ?>;
-	var NOMBRE_ACTUAL = <?php echo json_encode(isset($nombreSitioPreset) ? $nombreSitioPreset : "", JSON_UNESCAPED_UNICODE); ?>;
-	var ES_SUBSITIO = <?php echo !empty($_GET['id']) ? "true" : "false"; ?>;
+	var EXCLUIR_VALIDACION = <?=json_encode($idSuperior > 0)?>;
+	var NOMBRE_ACTUAL = <?=json_encode($nombreSitioPreset ?? '', JSON_HEX_TAG | JSON_HEX_AMP)?>;
+	var ES_SUBSITIO = <?=json_encode($idSuperior > 0)?>;
 	var EMPRESA_HEREDADA = <?php echo json_encode($selectedCompanyName ?? '', JSON_UNESCAPED_UNICODE); ?>;
 	var FORM_SUBMITEADO = false;
 
@@ -503,7 +533,7 @@
 
 	$("#nombre").select2({
 		width: "100%",
-		placeholder: <?php echo !empty($_GET['id']) ? '"Ingrese el Nombre de Subsitio..."' : '"Ingrese el Nombre de Sitio..."'; ?>,
+		placeholder: <?=json_encode($placeholderNombre)?>,
 		allowClear: true,
 		tags: true,
 		createTag: function (params) {

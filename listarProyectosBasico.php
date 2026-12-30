@@ -1,8 +1,24 @@
 <?php
 require("config.php");
 include 'database.php';
-$estadosProyectoBasicoSeleccionados = array_values(array_filter(array_map('intval', (array)($_POST['id_estado'] ?? []))));
+require_once __DIR__ . '/gestionComercial.php';
+$entrada = filtrosAlVolver('proyectos_basico');
+$empresasFiltro = obtenerEmpresasFiltro(Database::connect());
+Database::disconnect();
+$empresaSeleccionada = (int)textoFiltroComercial($entrada, 'id_empresa');
+$estadosProyectoBasicoSeleccionados = array_values(array_filter(array_map('intval', (array)($entrada['id_estado'] ?? []))));
 $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
+$filtrosBasico = [
+    'nro' => textoFiltroComercial($entrada, 'nro'),
+    'nombre' => textoFiltroComercial($entrada, 'nombre'),
+    'cliente' => textoFiltroComercial($entrada, 'cliente'),
+    'empresa' => (string)$empresaSeleccionada,
+    'linea' => textoFiltroComercial($entrada, 'id_linea_negocio'),
+    'estado' => implode(',', $estadosProyectoBasicoSeleccionados)
+];
+if (empty($entrada)) {
+    $filtrosBasico['estado'] = '252525';
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -43,11 +59,12 @@ $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
 				<div class="card">
 				  <div class="card-body">
 					<form class="form-inline theme-form mt-3" name="form1" method="post" action="listarProyectosBasico.php">
+                      <?php include 'filtroEmpresaListado.php'; ?>
 					  <div class="form-group mb-0">
-						N.Sitio/N.Proy:&nbsp;<input class="form-control" size="3" type="text" value="<?php if (isset($_POST['nro'])) echo $_POST['nro'] ?>" name="nro" id="nro">
+						N.Sitio/N.Proy:&nbsp;<input class="form-control" size="3" type="text" value="<?=escaparHtml($filtrosBasico['nro'])?>" name="nro" id="nro">
 					  </div>
 					  <div class="form-group mb-0">
-						Nombre:&nbsp;<input class="form-control" size="15" type="text" value="<?php if (isset($_POST['nombre'])) echo $_POST['nombre'] ?>" name="nombre" id="nombre">
+						Nombre:&nbsp;<input class="form-control" size="15" type="text" value="<?=escaparHtml($filtrosBasico['nombre'])?>" name="nombre" id="nombre">
 					  </div>
 					  <div class="form-group mb-0">
 						Cliente:&nbsp;
@@ -60,9 +77,9 @@ $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
 							$q = $pdo->prepare($sqlZon);
 							$q->execute();
 							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['nombre']."'";
-								if ((isset($_POST['cliente']) && $fila['nombre']==$_POST['cliente'])) echo " selected ";
-								echo ">".$fila['nombre']."</option>";
+								echo "<option value='".escaparHtml($fila['nombre'])."'";
+								if ((isset($entrada['cliente']) && $fila['nombre']==$entrada['cliente'])) echo " selected ";
+								echo ">".escaparHtml($fila['nombre'])."</option>";
 							}
 							Database::disconnect();
 							?>
@@ -80,8 +97,8 @@ $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
 							$q->execute();
 							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
 								echo "<option value='".$fila['id']."'";
-								if (isset($_POST['id_linea_negocio'])) {
-									if ($fila['id']==$_POST['id_linea_negocio']) {
+								if (isset($entrada['id_linea_negocio'])) {
+									if ($fila['id']==$entrada['id_linea_negocio']) {
 										echo " selected ";
 									}
 								}
@@ -164,6 +181,7 @@ $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
 							  <th class="d-none">Proy</th>
 							  <th>Proy</th>
 							  <th>Nombre</th>
+                              <th>Empresa</th>
 							  <th>Descripción</th>
 							  <th>Cliente</th>
 							  <th>Estado</th>
@@ -316,6 +334,7 @@ $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
     <script src="assets/js/config.js"></script>
     <!-- Plugins JS start-->
     <script src="assets/js/datatable/datatables/jquery.dataTables.min.js"></script>
+    <script src="assets/js/retorno-tarea.js"></script>
     <script src="assets/js/datatable/datatable-extension/dataTables.buttons.min.js"></script>
     <script src="assets/js/datatable/datatable-extension/jszip.min.js"></script>
     <script src="assets/js/datatable/datatable-extension/buttons.colVis.min.js"></script>
@@ -347,32 +366,24 @@ $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
     // Setup - add a text input to each footer cell
     
 	$('#dataTables-example666').DataTable({
-       stateSave: false,
-	   <?php
-		if (!empty($_POST)) {
-		?>
-		'ajax': 'listarProyectosBasicoAjax.php?nro=<?php echo $_POST['nro'];?>&nombre=<?php echo $_POST['nombre'];?>&cliente=<?php echo $_POST['cliente'];?>&linea=<?php echo $_POST['id_linea_negocio'];?>&estado=<?php if (!empty($_POST['id_estado'])) echo implode(",",$_POST['id_estado']);?>',	
-		<?php
-		} else {
-		?>
-		'ajax': 'listarProyectosBasicoAjax.php?nro=252525&nombre=252525&cliente=252525&linea=252525&estado=252525',	
-		<?php
-		}
-		?>
+       stateSave: true,
+        stateDuration: -1,
+        stateLoadCallback: cargarEstadoAlVolver,
+        initComplete: restaurarListadoTarea,
+       ajax: {
+           url: 'listarProyectosBasicoAjax.php',
+           data: <?=json_encode($filtrosBasico, JSON_HEX_TAG | JSON_HEX_AMP)?>
+       },
         responsive: false,
 		serverSide: true,
         //searching: false,//debemos quitar esta linea para que funcione el buscador
 
         processing: true,
 		"createdRow": function(row, data, dataIndex) {
-            // Limitar el texto de la columna 0 (Name)
-            var maxLength = 20; // Número máximo de caracteres
-            var cell = $('td', row).eq(4); // Obtener la celda de la primera columna
+            var cell = $('td', row).eq(5);
             var cellText = cell.text();
-
-            if (cellText.length > maxLength) {
-                var truncatedText = cellText.substring(0, maxLength) + '...';
-                cell.html('<span title="' + cellText + '">' + truncatedText + '</span>');
+            if (cellText.length > 20) {
+                cell.empty().append($('<span>').attr('title', cellText).text(cellText.substring(0, 20) + '...'));
             }
         },
 		"colResize": {
@@ -745,7 +756,7 @@ $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
             $(rowNode).removeClass("selected");
           });
           selectRow(t);
-          $("#link_ver_tarea").attr("href","verTarea.php?id="+id_tarea);
+          $("#link_ver_tarea").attr("href","verTarea.php?id=" + id_tarea + "&origen=proyectos_basico");
           $("#link_modificar_tarea").attr("href","modificarTarea.php?id="+id_tarea);
           if (tt == 'Computos') {
 			if (tiene_computo == 'No') {
@@ -767,12 +778,22 @@ $seleccionarTodosEstadosBasico = empty($estadosProyectoBasicoSeleccionados);
         }
 		  });
     
-	function jsExportar() {
-		document.location.href="exportProyectos.php?nro="+document.getElementById('nro').value+"&nombre="+document.getElementById('nombre').value+"&cliente="+document.getElementById('cliente').value+"&linea="+document.getElementById('id_linea_negocio').value+"&estado="+document.getElementById('id_estado').value;
-	}
-	function jsMapa() {
-		document.location.href="mapaProyectos.php?nro="+document.getElementById('nro').value+"&nombre="+document.getElementById('nombre').value+"&cliente="+document.getElementById('cliente').value+"&linea="+document.getElementById('id_linea_negocio').value+"&estado="+document.getElementById('id_estado').value;
-	}
+	function parametrosListadoProyectos() {
+        return $.param({
+            nro: $('#nro').val(),
+            nombre: $('#nombre').val(),
+            cliente: $('#cliente').val(),
+            linea: $('#id_linea_negocio').val(),
+            empresa: $('#id_empresa').val(),
+            estado: ($('#id_estado').val() || []).join(',')
+        });
+    }
+    function jsExportar() {
+        document.location.href = 'exportProyectos.php?' + parametrosListadoProyectos();
+    }
+    function jsMapa() {
+        document.location.href = 'mapaProyectos.php?' + parametrosListadoProyectos();
+    }
     </script>
     <script src="https://cdn.datatables.net/plug-ins/1.10.15/i18n/Spanish.json"></script>
     <script src="assets/js/select2/select2.full.min.js"></script>

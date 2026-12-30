@@ -1,4 +1,8 @@
 <?php
+// Archivo histórico. La edición y las revisiones se gestionan en nuevaListaCorte.php y nuevaRevisionListaCorte.php.
+http_response_code(410);
+exit;
+
 require("config.php");
 if (empty($_SESSION['user'])) {
   header("Location: index.php");

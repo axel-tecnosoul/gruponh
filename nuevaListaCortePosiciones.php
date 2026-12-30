@@ -948,7 +948,7 @@ Database::disconnect();?>
           let nro_revision = t.find("td:nth-child(3)").html();
           if(t.hasClass('selected')){
             deselectRow(t);
-            $("#link_modificar_posicion").attr("href","#");
+            // $("#link_modificar_posicion").attr("href","#");
             $("#link_eliminar_posicion").data("id","");
             $("#link_ver_posicion_lc").attr("href","#");
           }else{
@@ -956,7 +956,7 @@ Database::disconnect();?>
               $(rowNode).removeClass("selected");
             });
             selectRow(t);
-            $("#link_modificar_posicion").attr("href","modificarPosicionListaCorte.php?id="+id_posicion);
+            // $("#link_modificar_posicion").attr("href","modificarPosicionListaCorte_old.php?id="+id_posicion);
             $("#link_modificar_posicion").on("click",function(){
               let posicion = t.find("td:nth-child(2)").html();
               let cantidad = t.find("td:nth-child(3)").html();

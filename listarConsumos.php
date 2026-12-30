@@ -71,7 +71,6 @@ if (empty($_SESSION['user'])) {
                           </tr>
                         </thead>
                         <tbody><?php 
-                          include 'database.php';
                           $pdo = Database::connect();
 
                           $sql = "SELECT c.id AS id_consumo, date_format(c.fecha,'%d/%m/%y') AS fecha, otr.id AS id_orden_trabajo FROM consumos c INNER JOIN ordenes_trabajo otr ON c.id_orden_trabajo_revision=otr.id WHERE c.anulado = 0";

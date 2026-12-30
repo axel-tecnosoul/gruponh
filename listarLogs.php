@@ -96,7 +96,7 @@ include 'database.php'; ?>
               <div class="col-sm-12">
                 <div class="card">
                   <div class="card-header">
-                    <h5>Logs&nbsp;<a href="exportLogs.php"><img src="img/xls.png" width="24" height="25" border="0" alt="Exportar" title="Exportar"></a></h5><span>
+                    <h5>Logs</h5>
                   </div>
                   <div class="card-body">
                     <div class="dt-ext table-responsive">

@@ -6,30 +6,34 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/gestionComercial.php';
 
-    $id = null;
-    if (!empty($_GET['id'])) {
-        $id = $_REQUEST['id'];
+    $destinos = [
+        'tareas' => 'listarTareas.php?volver_tarea=1',
+        'tareas2' => 'listarTareas2.php',
+        'proyectos' => 'listarProyectos.php?volver_tarea=1',
+        'proyectos_basico' => 'listarProyectosBasico.php?volver_tarea=1',
+        'dashboard' => 'dashboard.php'
+    ];
+    $origen = textoFiltroComercial($_GET, 'origen');
+    $volver = $destinos[$origen] ?? 'listarTareas.php';
+    $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
+    if (!$id || $id < 1) {
+        header('Location: ' . $volver);
+        exit;
     }
-    
-    if (null==$id) {
-        header("Location: listarTareas.php");
+    $pdo = Database::connect();
+    $consulta = $pdo->prepare('SELECT t.*, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre, eo.empresa AS empresa_origen
+        FROM tareas t JOIN proyectos p ON p.id = t.id_proyecto JOIN sitios s ON s.id = p.id_sitio
+        JOIN empresas e ON e.id = s.id_empresa LEFT JOIN empresas eo ON eo.id = t.id_empresa_origen WHERE t.id = ?');
+    $consulta->execute([$id]);
+    $data = $consulta->fetch(PDO::FETCH_ASSOC);
+    Database::disconnect();
+    if (!$data) {
+        header('Location: ' . $volver);
+        exit;
     }
-    
-    if (!empty($_POST)) {
-        
-    } else {
-        $pdo = Database::connect();
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $sql = "SELECT `id`, `id_proyecto`, `estructura`, `id_sector`, `id_tipo_tarea`, `id_recurso`, `observaciones`, `id_coordinador`, `fecha_inicio_estimada`, `fecha_fin_estimada`, `fecha_inicio_real`, `fecha_fin_real`, `anulado` FROM `tareas` WHERE id = ? ";
-        $q = $pdo->prepare($sql);
-        $q->execute([$id]);
-        $data = $q->fetch(PDO::FETCH_ASSOC);
-        
-        Database::disconnect();
-    }
-    
-?>
+    $proyecto = $data['empresa'] . ' · ' . $data['nro_sitio'] . '-' . $data['nro_subsitio'] . '-' . $data['nro'] . ' · ' . $data['nombre']; ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -62,32 +66,23 @@
                     <div class="card-body">
                       <div class="row">
                         <div class="col">
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Proyecto</label>
-							<div class="col-sm-9">
-							<select name="id_proyecto" id="id_proyecto" class="js-example-basic-single col-sm-12" required="required">
-							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-			$sqlZon = "SELECT p.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre FROM proyectos p INNER JOIN sitios s ON s.id = p.id_sitio INNER JOIN empresas e ON e.id = s.id_empresa WHERE p.anulado = 0 ORDER BY e.empresa, s.nro_sitio, s.nro_subsitio, p.nro";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-								echo "<option value='".$fila['id']."'";
-								if ($fila['id'] == $data['id_proyecto']) {
-                                        echo " selected ";
-								}
-				echo ">".$fila['empresa'].' | '.$fila['nro_sitio'].'-'.$fila['nro_subsitio'].'-'.$fila['nro'].': '.$fila['nombre']."</option>";
-							}
-							Database::disconnect();
-							?>
-							</select>
-							</div>
-							</div>
+                            <div class="form-group row">
+                                <span class="col-sm-3 col-form-label">Proyecto</span>
+                                <div class="col-sm-9">
+                                    <p class="form-control-plaintext mb-0"><?=escaparHtml($proyecto)?></p>
+                                </div>
+                            </div><?php
+                            if ($data['id_tarea_origen'] !== null) { ?>
+                                <div class="form-group row">
+                                    <span class="col-sm-3 col-form-label">Tarea de origen</span>
+                                    <div class="col-sm-9">
+                                        <p class="form-control-plaintext mb-0"><?=escaparHtml($data['empresa_origen'])?> · ID <?=(int)$data['id_tarea_origen']?></p>
+                                    </div>
+                                </div><?php
+                            } ?>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Estructura</label>
-							<div class="col-sm-9"><input name="estructura" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['estructura']; ?>"></div>
+							<div class="col-sm-9"><input name="estructura" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['estructura'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Sector</label>
@@ -160,7 +155,7 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Observaciones</label>
-							<div class="col-sm-9"><textarea name="observaciones" class="form-control"><?php echo $data['observaciones']; ?></textarea></div>
+							<div class="col-sm-9"><textarea name="observaciones" class="form-control"><?=escaparHtml($data['observaciones'] ?? '')?></textarea></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Coordinador</label>
@@ -187,19 +182,19 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Fecha Inicio Estimada</label>
-							<div class="col-sm-9"><input name="fecha_inicio_estimada" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?php echo $data['fecha_inicio_estimada']; ?>"></div>
+							<div class="col-sm-9"><input name="fecha_inicio_estimada" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?=escaparHtml($data['fecha_inicio_estimada'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Fecha Fin Estimada</label>
-							<div class="col-sm-9"><input name="fecha_fin_estimada" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?php echo $data['fecha_fin_estimada']; ?>"></div>
+							<div class="col-sm-9"><input name="fecha_fin_estimada" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?=escaparHtml($data['fecha_fin_estimada'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Fecha Inicio Real</label>
-							<div class="col-sm-9"><input name="fecha_inicio_real" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?php echo $data['fecha_inicio_real']; ?>"></div>
+							<div class="col-sm-9"><input name="fecha_inicio_real" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?=escaparHtml($data['fecha_inicio_real'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Fecha Fin Real</label>
-							<div class="col-sm-9"><input name="fecha_fin_real" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?php echo $data['fecha_fin_real']; ?>"></div>
+							<div class="col-sm-9"><input name="fecha_fin_real" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?=escaparHtml($data['fecha_fin_real'] ?? '')?>"></div>
 							</div>
                         </div>
                       </div>
@@ -218,7 +213,7 @@
 							<?php
 						}
 						?>
-						<a onclick="document.location.href='listarProyectos.php'" class="btn btn-light">Volver</a>
+                        <a href="<?=escaparHtml($volver)?>" class="btn btn-light">Volver</a>
                       </div>
                     </div>
                   </form>

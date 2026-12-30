@@ -2,7 +2,25 @@
 require("config.php");
 header('Content-Disposition: attachment; filename="tareas.xls"');
 include 'database.php';
-?>
+require_once __DIR__ . '/gestionComercial.php';
+
+$pdo = Database::connect();
+[$where, $parametros] = condicionesTareas($_GET);
+$orden = textoFiltroComercial($_GET, 'orden');
+if (!in_array($orden, ['t.id asc', 't.id desc', 'tt.tipo asc', 'tt.tipo desc'], true)) {
+    $orden = 't.id asc';
+}
+$sql = "SELECT t.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre, s.nombre, t.estructura,
+    sec.sector, tt.tipo, c.nombre, DATE_FORMAT(t.fecha_inicio_estimada,'%d/%m/%y'),
+    DATE_FORMAT(t.fecha_fin_estimada,'%d/%m/%y'), DATE_FORMAT(t.fecha_inicio_real,'%d/%m/%y'),
+    DATE_FORMAT(t.fecha_fin_real,'%d/%m/%y'), IF(t.fecha_fin_real IS NULL OR t.fecha_fin_real = '0000-00-00', 'No', 'Si'),
+    IF(EXISTS(SELECT 1 FROM computos co WHERE co.id_tarea = t.id AND co.id_estado <> 6), 'Si', 'No')
+    FROM tareas t INNER JOIN proyectos p ON p.id = t.id_proyecto INNER JOIN sitios s ON s.id = p.id_sitio
+    INNER JOIN empresas e ON e.id = s.id_empresa INNER JOIN sectores sec ON sec.id = t.id_sector
+    INNER JOIN tipos_tarea tt ON tt.id = t.id_tipo_tarea LEFT JOIN cuentas c ON c.id = t.id_coordinador
+    WHERE $where ORDER BY $orden";
+$consulta = $pdo->prepare($sql);
+$consulta->execute($parametros); ?>
 <!doctype html>
 <html lang="en">
 <head>
@@ -17,6 +35,10 @@ include 'database.php';
 					<thead>
 		                <tr>
 							  <th>ID</th>
+                              <th>Empresa</th>
+                              <th>Nro. sitio</th>
+                              <th>Subsitio</th>
+                              <th>Nro. proyecto</th>
 							  <th>Proyecto</th>
 							  <th>Sitio</th>
 							  <th>Estructura</th>
@@ -32,48 +54,14 @@ include 'database.php';
 		                </tr>
 		              </thead>
 		             <tbody>
-		              <?php     
-						$pdo = Database::connect();
-								 
-						$sql = " SELECT t.`id`, p.`nombre`, s.nombre, t.`estructura`, sec.`sector`, tt.`tipo`, c.`nombre`, date_format(t.`fecha_inicio_estimada`,'%d/%m/%y'), date_format(t.`fecha_fin_estimada`,'%d/%m/%y'), date_format(t.`fecha_inicio_real`,'%d/%m/%y'), date_format(t.`fecha_fin_real`,'%d/%m/%y') FROM `tareas` t inner join proyectos p on p.id = t.`id_proyecto` inner join sitios s on s.id = p.id_sitio inner join sectores sec on sec.id = t.`id_sector` inner join tipos_tarea tt on tt.id = t.`id_tipo_tarea` left join cuentas c on c.id = t.`id_coordinador` WHERE t.`anulado` = 0 and p.anulado = 0 ";
-                            
-                            foreach ($pdo->query($sql) as $row) {
-								
-								$tieneComputo = 0;
-								$sql2 = "SELECT `id` from computos where id_tarea = ? and id_estado <> 6 ";
-								$q2 = $pdo->prepare($sql2);
-								$q2->execute([$row[0]]);
-								$data2 = $q2->fetch(PDO::FETCH_ASSOC);
-								if (!empty($data2)) {
-									$tieneComputo = 1;	
-								}
-								
-                                echo '<tr>';
-                                echo '<td>'. $row[0] . '</td>';
-                                echo '<td>'. $row[1] . '</td>';
-								echo '<td>'. $row[2] . '</td>';
-                                echo '<td>'. $row[3] . '</td>';
-                                echo '<td>'. $row[4] . '</td>';
-                                echo '<td>'. $row[5] . '</td>';
-								echo '<td>'. $row[6] . '</td>';
-								echo '<td>'. $row[7] . '</td>';
-								echo '<td>'. $row[8] . '</td>';
-								echo '<td>'. $row[9] . '</td>';
-								echo '<td>'. $row[10] . '</td>';
-								if ($row[10] != '00/00/00') {
-									echo '<td>Si</td>';	
-								} else {
-									echo '<td>No</td>';	
-								}
-                                if ($tieneComputo == 1) {
-									echo '<td>Si</td>';	
-								} else {
-									echo '<td>No</td>';	
-								}
-                                echo '</tr>';
+                            <?php while ($fila = $consulta->fetch(PDO::FETCH_NUM)) { ?>
+                                <tr><?php
+                                    foreach ($fila as $valor) { ?>
+                                        <td><?=escaparHtml((string)$valor)?></td><?php
+                                    } ?>
+                                </tr><?php
                             }
-                           Database::disconnect();
-					  ?>
+                            Database::disconnect(); ?>
 				      </tbody>
 					</table>
 				</div>

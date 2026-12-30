@@ -52,7 +52,6 @@ require("config.php"); ?>
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT id, parametro, valor FROM parametros WHERE 1 ";
                             

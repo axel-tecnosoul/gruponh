@@ -2,7 +2,20 @@
 require("config.php");
 header('Content-Disposition: attachment; filename="proyectos.xls"');
 include 'database.php';
-?>
+require_once __DIR__ . '/gestionComercial.php';
+
+$pdo = Database::connect();
+[$where, $parametros] = condicionesProyectos($_GET);
+$sql = "SELECT p.id, e.empresa, s.nro_sitio, s.nro_subsitio, p.nro, p.nombre, ln.linea_negocio,
+    s.nombre, p.descripcion, tp.tipo, DATE_FORMAT(p.fecha_pedido, '%d/%m/%y'),
+    DATE_FORMAT(p.fecha_entrega, '%d/%m/%y'), p.solicitante, p.informacion_entrada, p.id_gerente,
+    p.observaciones, ep.estado FROM proyectos p INNER JOIN lineas_negocio ln ON ln.id = p.id_linea_negocio
+    INNER JOIN tipos_proyecto tp ON tp.id = p.id_tipo_proyecto INNER JOIN estados_proyecto ep ON ep.id = p.id_estado_proyecto
+    INNER JOIN sitios s ON s.id = p.id_sitio INNER JOIN empresas e ON e.id = s.id_empresa
+    INNER JOIN cuentas c ON c.id = p.id_cliente INNER JOIN cuentas c2 ON c2.id = p.id_gerente
+    WHERE $where ORDER BY e.empresa, s.nro_sitio, s.nro_subsitio, p.nro";
+$consulta = $pdo->prepare($sql);
+$consulta->execute($parametros); ?>
 <!doctype html>
 <html lang="en">
 <head>
@@ -17,6 +30,11 @@ include 'database.php';
 					<thead>
 		                <tr>
 							  <th>ID</th>
+                              <th>Empresa</th>
+                              <th>Nro. sitio</th>
+                              <th>Subsitio</th>
+                              <th>Nro. proyecto</th>
+                              <th>Proyecto</th>
 							  <th>Línea de Negocio</th>
 							  <th>Sitio</th>
 							  <th>Descripción</th>
@@ -31,46 +49,14 @@ include 'database.php';
 		                </tr>
 		              </thead>
 		             <tbody>
-		              <?php     
-						$pdo = Database::connect();
-						$sql = " SELECT p.`id`, ln.`linea_negocio`, s.`nombre`, p.`descripcion`, tp.`tipo`, date_format(p.`fecha_pedido`,'%d/%m/%y'), date_format(p.`fecha_entrega`,'%d/%m/%y'), p.`solicitante`, p.`informacion_entrada`, p.`id_gerente`, p.`observaciones`, ep.`estado` FROM `proyectos` p inner join lineas_negocio ln on ln.id = p.`id_linea_negocio` inner join tipos_proyecto tp on tp.id = p.`id_tipo_proyecto` inner join estados_proyecto ep on ep.id = p.`id_estado_proyecto` inner join sitios s on s.id = p.id_sitio inner join cuentas c on c.id = p.id_cliente inner join cuentas c2 on c2.id = p.id_gerente WHERE p.`anulado` = 0 ";
-                        if (!empty($_GET['nro'])) {
-							$sql .= " and p.nro = ".$_GET['nro'];
-						}
-						if (!empty($_GET['nombre'])) {
-							$sql .= " and p.nombre like '%".$_GET['nombre']."%'";
-						}
-						if (!empty($_GET['cliente'])) {
-							$sql .= " and c.`nombre` like '%".$_GET['cliente']."%'";
-						}
-						if (!empty($_GET['empresa'])) {
-							$sql .= " and s.id_empresa = ".(int)$_GET['empresa'];
-						}
-						if (!empty($_GET['linea'])) {
-							$sql .= " and p.`id_linea_negocio` = ".$_GET['linea'];
-						}
-						if (!empty($_GET['estado'])) {
-							$sql .= " and p.`id_estado_proyecto` = ".$_GET['estado'];
-						}
-						
-						foreach ($pdo->query($sql) as $row) {
-							echo '<tr>';
-								echo '<td>'. $row[0] . '</td>';
-                                echo '<td>'. $row[1] . '</td>';
-                                echo '<td>'. $row[2] . '</td>';
-                                echo '<td>'. $row[3] . '</td>';
-                                echo '<td>'. $row[4] . '</td>';
-                                echo '<td>'. $row[5] . '</td>';
-								echo '<td>'. $row[6] . '</td>';
-								echo '<td>'. $row[7] . '</td>';
-								echo '<td>'. $row[8] . '</td>';
-								echo '<td>'. $row[9] . '</td>';
-								echo '<td>'. $row[10] . '</td>';
-								echo '<td>'. $row[11] . '</td>';
-							echo '</tr>';
-					   }
-					   Database::disconnect();
-					  ?>
+                            <?php while ($fila = $consulta->fetch(PDO::FETCH_NUM)) { ?>
+                                <tr><?php
+                                    foreach ($fila as $valor) { ?>
+                                        <td><?=escaparHtml((string)$valor)?></td><?php
+                                    } ?>
+                                </tr><?php
+                            }
+                            Database::disconnect(); ?>
 				      </tbody>
 					</table>
 				</div>

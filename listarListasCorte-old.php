@@ -1,4 +1,8 @@
 <?php
+// Archivo histórico. El listado vigente es listarListasCorte.php.
+http_response_code(410);
+exit;
+
 session_start();
 if (empty($_SESSION['user'])) {
     header("Location: index.php");
@@ -80,7 +84,6 @@ if (empty($_SESSION['user'])) {
                         </thead>
                         <tbody>
                           <?php 
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = "SELECT lc.`id`, lc.`numero`, lc.`nro_revision`, lc.`nombre`,p.`nombre`, date_format(lc.`fecha`,'%d/%m/%y'), e.`estado` FROM `listas_corte` lc inner join estados_lista_corte e on e.id = lc.`id_estado_lista_corte` inner join proyectos p on p.id = lc.id_proyecto WHERE lc.`anulado` = 0 "; 
 									 

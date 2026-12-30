@@ -5,8 +5,27 @@
         die("Redirecting to index.php");
     }
     
-    require 'database.php';
-?>
+require 'database.php';
+require_once __DIR__ . '/gestionComercial.php';
+$pdo = Database::connect();
+[$desde, $parametros] = consultaSitios(filtrosSitios($_GET));
+$sql = "SELECT s.latitud, s.longitud, s.nro_sitio, s.nro_subsitio, s.nombre, e.empresa
+    $desde AND s.latitud <> '' AND s.longitud <> ''";
+$consulta = $pdo->prepare($sql);
+$consulta->execute($parametros);
+$marcadores = [];
+while ($registro = $consulta->fetch(PDO::FETCH_ASSOC)) {
+    if (!is_numeric($registro['latitud']) || !is_numeric($registro['longitud']) || (float)$registro['longitud'] === 0.0) {
+        continue;
+    }
+    $numero = $registro['nro_sitio'] . '-' . $registro['nro_subsitio'];
+    $marcadores[] = [
+        'lat' => (float)$registro['latitud'],
+        'lng' => (float)$registro['longitud'],
+        'texto' => escaparHtml(empresaEnColumna($registro['empresa']) . ' | ' . $numero . ' · ' . $registro['nombre'])
+    ];
+}
+Database::disconnect(); ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -108,32 +127,12 @@ var defaultLayers = platform.createDefaultLayers();
 
 // map12
 function addMarkersToMap(map) {
-    <?php
-    $pdo = Database::connect();
-			$sql = "SELECT s.`latitud`, s.`longitud`,s.nro_sitio, s.nro_subsitio, s.nombre sitio, e.empresa FROM sitios s
-			inner join paises pa on pa.id = s.id_pais inner join provincias prov on prov.id = s.id_provincia inner join localidades loc on loc.id = s.id_localidad inner join cuentas cue on cue.id = s.`id_cuenta_duenio` inner join empresas e on e.id = s.id_empresa
-            WHERE s.`latitud` <> '' AND s.`longitud` <> ''";
-			if (!empty($_GET['nro'])) {
-				$sql .= " and s.nro_sitio = ".$_GET['nro'];
-			}
-			if (!empty($_GET['nombre'])) {
-				$sql .= " and s.nombre like '%".$_GET['nombre']."%'";
-			}
-			if (!empty($_GET['cliente'])) {
-				$sql .= " and cue.`nombre` like '%".$_GET['cliente']."%'";
-			}
-    
-    foreach ($pdo->query($sql) as $row) {
-        if ($row[1] != 0) {
-    ?>
-        var marker = new H.map.Marker({lat: <?php echo $row[0]; ?>, lng: <?php echo $row[1]; ?>});
-		marker.setData('<?php echo addslashes($row["empresa"]." | ".$row["nro_sitio"]."-".$row["nro_subsitio"].": ".$row["sitio"]); ?>');
+    const puntos = <?=json_encode($marcadores, JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE)?>;
+    puntos.forEach(function(punto) {
+        const marker = new H.map.Marker({lat: punto.lat, lng: punto.lng});
+        marker.setData(punto.texto);
         map.addObject(marker);
-    <?php
-        }
-    }
-    Database::disconnect();
-    ?>
+    });
     
     // Listener para mostrar etiquetas en los marcadores
     map.addEventListener('tap', function(evt) {
@@ -152,7 +151,7 @@ var map = new H.Map(
     defaultLayers.vector.normal.map,
     {
         zoom: 11,
-        center: {lat: <?php echo $row[1]; ?>, lng: <?php echo $row[2]; ?>}
+        center: {lat: <?=json_encode($marcadores[0]['lat'] ?? 0)?>, lng: <?=json_encode($marcadores[0]['lng'] ?? 0)?>}
     }
 );
 

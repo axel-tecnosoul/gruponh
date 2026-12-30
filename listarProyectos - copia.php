@@ -112,7 +112,6 @@ if (empty($_SESSION['user'])) {
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT p.`id`, s.nro_sitio, s.nro_subsitio, p.nombre, p.`descripcion`, c.nombre, ep.`estado`, c2.nombre, date_format(p.`fecha_pedido`,'%d/%m/%y'), date_format(p.`fecha_entrega`,'%d/%m/%y'), ln.`linea_negocio`, p.`tags`, date_format(p.`fecha_pedido`,'%Y%m%d'), date_format(p.`fecha_entrega`,'%Y%m%d'),p.nro FROM `proyectos` p inner join lineas_negocio ln on ln.id = p.`id_linea_negocio` inner join tipos_proyecto tp on tp.id = p.`id_tipo_proyecto` inner join estados_proyecto ep on ep.id = p.`id_estado_proyecto` inner join sitios s on s.id = p.id_sitio inner join cuentas c on c.id = p.id_cliente inner join cuentas c2 on c2.id = p.id_gerente WHERE p.`anulado` = 0 ";
                             

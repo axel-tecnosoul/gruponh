@@ -94,9 +94,9 @@ if (!empty($_POST)) {
     $q = $pdo->prepare($sql);
     $q->execute([$idOcc, $fechaEmision, $fechaInicio, $fechaFin, $idMoneda, $cotizacionDolar, $porcentajeAnticipo, $montoTotal, $observaciones, $id]);
 
-    $sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Modificación de Certificado Maestro','Certificado Maestro','verCertificadoMaestro.php?id=$id')";
+    $sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Modificación de Certificado Maestro','Certificado Maestro',?)";
     $q = $pdo->prepare($sql);
-    $q->execute([$_SESSION['user']['id']]);
+    $q->execute([$_SESSION['user']['id'], 'verCertificadosMaestro.php?id=' . $id]);
 
     Database::disconnect();
     if (isset($_POST['btn_ver_detalle'])) {
@@ -113,9 +113,9 @@ if (!empty($_POST)) {
 
   $id_certificado_maestro = $pdo->lastInsertId();
 
-  $sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Nuevo Certificado Maestro','Certificado Maestro','verCertificadoMaestro.php?id=$id_certificado_maestro')";
+  $sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Nuevo Certificado Maestro','Certificado Maestro',?)";
   $q = $pdo->prepare($sql);
-  $q->execute([$_SESSION['user']['id']]);
+  $q->execute([$_SESSION['user']['id'], 'verCertificadosMaestro.php?id=' . $id_certificado_maestro]);
 
   Database::disconnect();
   header("Location: nuevoCertificadoMaestroDetalle.php?id_certificado_maestro=" . $id_certificado_maestro);

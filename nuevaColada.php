@@ -34,11 +34,10 @@
 			$q = $pdo->prepare($sql);
 			$q->execute(array($idColada, $_GET['idIngreso']));
 			
-			$sql = "INSERT INTO logs(`fecha_hora`, `id_usuario`, `detalle_accion`,`modulo`,link) VALUES (now(),?,'Nueva colada ID #$idColada creada','Coladas','')";
+			$sql = "INSERT INTO logs(fecha_hora, id_usuario, detalle_accion, modulo, link) VALUES (now(), ?, ?, 'Coladas', ?)";
 			$q = $pdo->prepare($sql);
-			$q->execute(array($_SESSION['user']['id']));
+			$q->execute([$_SESSION['user']['id'], 'Nueva colada ID #' . $idColada . ' creada', 'verColada.php?id=' . $idColada]);
 
-			
 			Database::disconnect();
 			header("Location: listarIngresos.php");
 		}

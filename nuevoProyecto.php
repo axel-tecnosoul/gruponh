@@ -9,6 +9,12 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/gestionComercial.php';
+
+    if (!tienePermiso(277)) {
+        http_response_code(403);
+        exit('No tenés permiso para crear proyectos.');
+    }
     
     if (!empty($_POST)) {
         
@@ -18,10 +24,11 @@
 
 		try {
 			$pdo->beginTransaction();
-			$idSitio = (int)($_POST['id_sitio'] ?? 0);
-			$siteQuery = $pdo->prepare('SELECT `id` FROM `sitios` WHERE `id` = ? FOR UPDATE');
-			$siteQuery->execute([$idSitio]);
-			if ($siteQuery->fetchColumn() === false) throw new RuntimeException('Seleccione un sitio válido para el proyecto.');
+			$idSitio = (int)textoFiltroComercial($_POST, 'id_sitio');
+            $sitio = sitioBloqueado($pdo, $idSitio);
+            if (!(int)$sitio['activo']) {
+                throw new DomainException('El sitio está inactivo. Reactivalo antes de crear un proyecto.');
+            }
 
 			$nextNumber = $pdo->prepare('SELECT COALESCE(MAX(`nro`), 0) + 1 FROM `proyectos` WHERE `id_sitio` = ?');
 			$nextNumber->execute([$idSitio]);
@@ -41,10 +48,7 @@
 			$logInsert->execute([$_SESSION['user']['id'], 'verProyecto.php?id=' . $id]);
 			$pdo->commit();
 		} catch (Throwable $exception) {
-			if ($pdo->inTransaction()) $pdo->rollBack();
-			Database::disconnect();
-			http_response_code(400);
-			exit('No se pudo crear el proyecto: ' . htmlspecialchars($exception->getMessage(), ENT_QUOTES, 'UTF-8'));
+            volverConErrorComercial($pdo, $exception, 'nuevoProyecto.php');
 		}
 		
 		$sql = "SELECT valor FROM `parametros` WHERE id = 1 ";
@@ -119,9 +123,13 @@
 			header("Location: nuevaTarea.php?id=".$id);
 		}
         
+        exit;
     }
-    
-?>
+    $idSeleccionado = (int)textoFiltroComercial($_GET, 'idSitio');
+    $sitiosDisponibles = sitiosParaProyecto(Database::connect());
+    Database::disconnect();
+    $bloqueoSitio = '';
+    $ayudaSitio = 'Solo sitios activos. Se asignará el próximo número del sitio y subsitio elegidos.'; ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -154,28 +162,8 @@
                     <div class="card-body">
                       <div class="row">
                         <div class="col">
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Sitio(*)</label>
-							<div class="col-sm-9">
-							<select name="id_sitio" id="id_sitio" autofocus class="js-example-basic-single col-sm-12" required="required" >
-							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-			$sqlZon = "SELECT s.`id`, s.`nombre`, s.`nro_sitio`, s.`nro_subsitio`, e.`empresa` FROM `sitios` s INNER JOIN `empresas` e ON e.`id` = s.`id_empresa` ORDER BY e.`empresa`, s.`nro_sitio`, s.`nro_subsitio`";
-							$q = $pdo->prepare($sqlZon);
-			$q->execute();
-			while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-				$selectedSite = !empty($_GET['idSitio']) && (int)$_GET['idSitio'] === (int)$fila['id'];
-				?>
-				<option value="<?=htmlspecialchars((string)$fila['id'], ENT_QUOTES, 'UTF-8')?>" <?=$selectedSite ? 'selected' : ''?>><?=htmlspecialchars((string)$fila['empresa'] . ' — ' . $fila['nombre'] . ' (' . $fila['nro_sitio'] . ' / ' . $fila['nro_subsitio'] . ')', ENT_QUOTES, 'UTF-8')?></option>
-				<?php
-			}
-							Database::disconnect();
-							?>
-							</select>
-							</div>
-							</div>
+                            <?php include 'avisoComercial.php';
+                            include 'selectorSitioProyecto.php'; ?>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Nombre de Proyecto(*)</label>
 							<div class="col-sm-9"><input name="nombre" type="text" maxlength="99" class="form-control" required="required" ></div>

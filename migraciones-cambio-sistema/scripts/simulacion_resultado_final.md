@@ -25,10 +25,12 @@
 | Adjudicado | `True` → verdadero |
 | Observaciones | `NULL` |
 | IdCliente | `NULL` → `id_cuenta = NULL` |
-| IdMoneda | `1` → `monedas.id = 2` (`U$S`, según el catálogo actual) |
+| IdMoneda | `1` → `monedas.id = 2` (pesos), `2` → `monedas.id = 1` (USD) |
 | Emisor | Conservar el texto original; buscar usuario por nombre y usar `Desconocido` si no hay coincidencia única. Si no existe, se crea inactivo dentro de la transacción |
 | id_empresa | `1`, derivado de la hoja NHC |
 | id | No se toma del Excel; lo genera la base |
+
+En la versión 2, `IdCliente = 0` indica una cotización sin cuenta. Se guarda `id_cuenta = NULL`, se conserva el texto de `Cliente` en `cliente_origen` y se omite la advertencia de cuenta pendiente. La hora de alta se genera en la zona horaria de Buenos Aires.
 
 La misma fila física no se duplica: las filas 220–221 solo aportan fragmentos a la descripción de la fila 219. No se crea detalle ni relación con proyectos.
 

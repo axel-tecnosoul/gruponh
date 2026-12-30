@@ -1,7 +1,6 @@
 <?php
 require("config.php");
 require 'database.php';
-require 'permisos.php';
 
 $id_computo = $_POST['id_computo'];
 

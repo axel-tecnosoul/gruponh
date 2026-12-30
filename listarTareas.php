@@ -1,13 +1,27 @@
 <?php
 require("config.php");
 include 'database.php';
+require_once __DIR__ . '/gestionComercial.php';
 
-$nro           = isset($_POST['nro'])           ? $_POST['nro']           : "";
-$id_tipo_tarea = isset($_POST['id_tipo_tarea']) ? $_POST['id_tipo_tarea'] : "";
-$completada    = isset($_POST['completada'])    ? $_POST['completada']    : "";
-$orden         = isset($_POST['orden'])         ? $_POST['orden']         : "t.id asc";
-$submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
-?>
+$entrada = filtrosAlVolver('tareas');
+$nro = textoFiltroComercial($entrada, 'nro');
+$id_tipo_tarea = textoFiltroComercial($entrada, 'id_tipo_tarea');
+$completada = textoFiltroComercial($entrada, 'completada');
+$orden = textoFiltroComercial($entrada, 'orden');
+if ($orden === '') {
+    $orden = 't.id asc';
+}
+$submitted = '0';
+if (isset($entrada['buscar'])) {
+    $submitted = '1';
+}
+$empresasFiltro = obtenerEmpresasFiltro(Database::connect());
+Database::disconnect();
+$empresaSeleccionada = (int)textoFiltroComercial($entrada, 'id_empresa');
+$filtrosTareas = [
+    'id_empresa' => $empresaSeleccionada, 'nro' => $nro, 'id_tipo_tarea' => $id_tipo_tarea,
+    'completada' => $completada, 'orden' => $orden, 'submitted' => $submitted
+]; ?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -45,6 +59,7 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
               <div class="card">
                 <div class="card-body">
                   <form class="form-inline theme-form mt-3" name="form1" method="post" action="listarTareas.php">
+                      <?php include 'filtroEmpresaListado.php'; ?>
                     <div class="form-group mb-0">
                       N.Sitio-N.Sub-N.Proy:&nbsp;
                       <input class="form-control" size="8" type="text"
@@ -113,7 +128,7 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
                       </a><?php
                         } ?>
                     &nbsp;
-                    <a href="exportTareas.php">
+                      <a href="exportTareas.php?<?=escaparHtml(http_build_query($filtrosTareas))?>">
                       <img src="img/xls.png" width="24" height="25" border="0" alt="Exportar" title="Exportar">
                     </a>
                     &nbsp;&nbsp;
@@ -141,6 +156,7 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
                       <thead>
                         <tr>
                           <th class="d-none">ID</th>
+                          <th>Empresa</th>
                           <th>Sitio</th>
                           <th>Subsitio</th>
                           <th>Nro.Proy</th>
@@ -164,6 +180,7 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
                       <tfoot>
                         <tr>
                           <th class="d-none">ID</th>
+                          <th>Empresa</th>
                           <th>Sitio</th>
                           <th>Subsitio</th>
                           <th>Nro.Proy</th>
@@ -229,6 +246,7 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
   <script src="assets/js/config.js"></script>
   <!-- Plugins JS start-->
   <script src="assets/js/datatable/datatables/jquery.dataTables.min.js"></script>
+    <script src="assets/js/retorno-tarea.js"></script>
   <script src="assets/js/datatable/datatable-extension/dataTables.buttons.min.js"></script>
   <script src="assets/js/datatable/datatable-extension/jszip.min.js"></script>
   <script src="assets/js/datatable/datatable-extension/buttons.colVis.min.js"></script>
@@ -262,7 +280,10 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
 
       var table = $('#dataTables-example666').DataTable({
         ordering:   true,
-        stateSave:  false,
+        stateSave: true,
+        stateDuration: -1,
+        stateLoadCallback: cargarEstadoAlVolver,
+        initComplete: restaurarListadoTarea,
         responsive: false,
         serverSide: true,
         processing: true,
@@ -270,14 +291,7 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
         ajax: {
           url:  'listarTareasAjax.php',
           type: 'GET',
-          data: function(d) {
-            d.nro           = '<?php echo addslashes($nro); ?>';
-            d.id_tipo_tarea = '<?php echo addslashes($id_tipo_tarea); ?>';
-            d.completada    = '<?php echo addslashes($completada); ?>';
-            d.orden         = '<?php echo addslashes($orden); ?>';
-            d.submitted     = '<?php echo $submitted; ?>';
-            return d;
-          }
+          data: <?=json_encode($filtrosTareas, JSON_HEX_TAG | JSON_HEX_AMP)?>
         },
         "colResize": {
           isEnabled: true,
@@ -365,11 +379,12 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
         var fila = $(this).closest("tr");
 
         var rowData = table.row(fila).data();
-        var id_tarea = rowData ? rowData[0] : fila.find("td:first-child").html();
-        var tt = rowData ? String(rowData[7]).trim() : fila.find("td:eq(7)").text().trim();
-        var tiene_entregable = rowData
-          ? $('<div>').html(rowData[17] || '').find('a').length > 0
-          : fila.find("td:eq(17) a").length > 0;
+        if (!rowData) {
+          return;
+        }
+        const id_tarea = rowData[0];
+        const tt = String(rowData[8]).trim();
+        const tiene_entregable = $('<div>').html(rowData[18] || '').find('a').length > 0;
 
         if (fila.hasClass('selected')) {
           deselectRow(fila);
@@ -385,7 +400,7 @@ $submitted     = isset($_POST['buscar'])        ? "1"                     : "0";
           });
           selectRow(fila);
 
-          $("#link_ver_tarea").attr("href", "verTarea.php?id=" + id_tarea);
+          $("#link_ver_tarea").attr("href", "verTarea.php?id=" + id_tarea + "&origen=tareas");
           $("#link_modificar_tarea").attr("href", "modificarTarea.php?id=" + id_tarea);
 
           if (tt === 'Computos') {

@@ -84,7 +84,6 @@ if (empty($_SESSION['user'])) {
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT t.`id`, p.`nombre`, s.nombre, t.`estructura`, sec.`sector`, tt.`tipo`, c.`nombre`, date_format(t.`fecha_inicio_estimada`,'%d/%m/%y'), date_format(t.`fecha_fin_estimada`,'%d/%m/%y'), date_format(t.`fecha_inicio_real`,'%d/%m/%y'), date_format(t.`fecha_fin_real`,'%d/%m/%y') FROM `tareas` t inner join proyectos p on p.id = t.`id_proyecto` inner join sitios s on s.id = p.id_sitio inner join sectores sec on sec.id = t.`id_sector` inner join tipos_tarea tt on tt.id = t.`id_tipo_tarea` left join cuentas c on c.id = t.`id_coordinador` WHERE t.`anulado` = 0 and p.anulado = 0 ";
                             
@@ -310,7 +309,7 @@ if (empty($_SESSION['user'])) {
             $(rowNode).removeClass("selected");
           });
           selectRow(t);
-          $("#link_ver_tarea").attr("href","verTarea.php?id="+id_tarea);
+          $("#link_ver_tarea").attr("href","verTarea.php?id=" + id_tarea + "&origen=tareas2");
           $("#link_modificar_tarea").attr("href","modificarTarea.php?id="+id_tarea);
           if (tiene_computo == 'No') {
             $("#link_nuevo_computo").attr("href","nuevoComputo.php?id="+id_tarea);  

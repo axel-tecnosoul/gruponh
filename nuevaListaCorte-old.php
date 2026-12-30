@@ -1,4 +1,8 @@
 <?php
+    // Archivo histórico. El alta actual se realiza en nuevaListaCorte.php.
+    http_response_code(410);
+    exit;
+
     require("config.php");
     if (empty($_SESSION['user'])) {
         header("Location: index.php");

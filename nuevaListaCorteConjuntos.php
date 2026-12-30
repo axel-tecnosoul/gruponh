@@ -29,7 +29,7 @@ if (!empty($_POST)) {
   var_dump($_GET);
   die();*/
 
-  //btn2 y btn3 son parar modificar
+  $detalleAuditoria = null;
   if (isset($_POST['btn2']) or isset($_POST['btn3'])) {
 
     if(isset($_POST['btn2'])){
@@ -41,26 +41,28 @@ if (!empty($_POST)) {
       $redirect="nuevaListaCortePosiciones.php?id_lista_corte_conjunto=".$id_lista_corte_conjunto.$prodParam;
     }
 	
+    if (!$id_lista_corte_conjunto || $id_lista_corte_conjunto < 1) {
+      http_response_code(400);
+      exit;
+    }
+
     $sql = "SELECT count(*) cant FROM `listas_corte_conjuntos` WHERE nombre = ? and id_lista_corte = ? and id <> ? ";
     $q = $pdo->prepare($sql);
     $q->execute([$_POST['nombre'],$id_lista_corte,$id_lista_corte_conjunto]);
     $data = $q->fetch(PDO::FETCH_ASSOC);
 	
-	if ($data['cant'] == 0) {
-    $sql = "UPDATE listas_corte_conjuntos SET nombre = ?, cantidad = ? WHERE id = ?";
-    $q = $pdo->prepare($sql);
-    $cantidad = filter_input(INPUT_POST,'cantidad',FILTER_VALIDATE_FLOAT);
-    $q->execute([$_POST['nombre'],$cantidad,$id_lista_corte_conjunto]);
+    if ($data['cant'] == 0) {
+      $sql = "UPDATE listas_corte_conjuntos SET nombre = ?, cantidad = ? WHERE id = ?";
+      $q = $pdo->prepare($sql);
+      $cantidad = filter_input(INPUT_POST,'cantidad',FILTER_VALIDATE_FLOAT);
+      $q->execute([$_POST['nombre'],$cantidad,$id_lista_corte_conjunto]);
 
-    // La cantidad de conjuntos multiplica el peso total del conjunto.
-    recalcularPesoConjunto($pdo, (int)$id_lista_corte_conjunto);
-		
-		$sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Modificacion de Conjunto ID #$id_lista_corte_conjunto de Lista de Corte','Listas de Corte','')";
-		$q = $pdo->prepare($sql);
-		$q->execute(array($_SESSION['user']['id']));
-	} else {
-        $redirect="nuevaListaCorteConjuntos.php?error=1&id_lista_corte=".$id_lista_corte.$prodParam;
-	}
+      // La cantidad de conjuntos multiplica el peso total del conjunto.
+      recalcularPesoConjunto($pdo, $id_lista_corte_conjunto);
+      $detalleAuditoria = "Modificación de Conjunto ID #$id_lista_corte_conjunto de Lista de Corte";
+    } else {
+      $redirect="nuevaListaCorteConjuntos.php?error=1&id_lista_corte=".$id_lista_corte.$prodParam;
+    }
     
 
   }else{
@@ -79,14 +81,19 @@ if (!empty($_POST)) {
       $q->execute([$id_lista_corte,$_POST['nombre'],$cantidad,$peso,$id_estado_lista_corte_conjuntos]);
       $id_lista_corte_conjunto = $pdo->lastInsertId();
       
-      $sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Nuevo Conjunto ID #$id_lista_corte_conjunto de Lista de Corte','Listas de Corte','')";
-      $q = $pdo->prepare($sql);
-      $q->execute(array($_SESSION['user']['id']));
+      $detalleAuditoria = "Nuevo Conjunto ID #$id_lista_corte_conjunto de Lista de Corte";
 
       $redirect="nuevaListaCortePosiciones.php?id_lista_corte_conjunto=".$id_lista_corte_conjunto.$prodParam;
     } else {
       $redirect="nuevaListaCorteConjuntos.php?error=1&id_lista_corte=".$id_lista_corte.$prodParam;
     }
+  }
+
+  if ($detalleAuditoria !== null) {
+    $enlace = 'verConjuntoListaCorte.php?id=' . $id_lista_corte_conjunto . $prodParam;
+    $q = $pdo->prepare("INSERT INTO logs (fecha_hora, id_usuario, detalle_accion, modulo, link)
+      VALUES (NOW(), ?, ?, 'Listas de Corte', ?)");
+    $q->execute([$_SESSION['user']['id'], $detalleAuditoria, $enlace]);
   }
 
   Database::disconnect();

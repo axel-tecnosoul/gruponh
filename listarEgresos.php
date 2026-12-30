@@ -65,7 +65,6 @@ if (empty($_SESSION['user'])) {
                             </tr>
                           </thead>
                           <tbody><?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = "SELECT e.id AS id_egreso, date_format(e.fecha_hora,'%d/%m/%y %H:%i') AS fecha_hora_formateada, te.tipo, e.nro, c.nombre AS cuenta, s.nombre AS sitio, t.estructura, e.observaciones, p.nombre AS proyecto, te.id AS id_tipo_egreso, date_format(e.fecha_hora,'%Y%m%d%H%i') AS fecha_hora_orden FROM egresos e inner join tipos_egreso te on te.id = e.id_tipo_egreso inner join cuentas c on c.id = e.id_cuenta_retira inner join sitios s on s.id = e.id_sitio_destino left join tareas t on t.id = e.id_tarea left join proyectos p on p.id = e.id_proyecto WHERE 1";
                             foreach ($pdo->query($sql) as $row) {

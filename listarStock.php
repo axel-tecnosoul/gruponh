@@ -61,7 +61,6 @@ if (empty($_SESSION['user'])) {
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT s.`id`, m.`codigo`, m.`concepto`, c.`categoria`, um.`unidad_medida`, m.`stock_minimo`, s.`disponible`, s.`reservado`, s.`comprando` FROM `stock` s inner join materiales m on m.id = s.id_material inner join categorias c on c.id = m.`id_categoria` inner join unidades_medida um on um.id = m.`id_unidad_medida` WHERE 1 ";
                             

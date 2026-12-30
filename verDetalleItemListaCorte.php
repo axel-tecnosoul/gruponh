@@ -1,4 +1,8 @@
 <?php
+    // Archivo histórico. La consulta actual de posiciones se realiza en verPosicionConjuntoListaCorte.php.
+    http_response_code(410);
+    exit;
+
     require("config.php");
     if (empty($_SESSION['user'])) {
         header("Location: index.php");

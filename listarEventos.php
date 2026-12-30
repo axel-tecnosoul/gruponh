@@ -69,7 +69,6 @@ require("config.php"); ?>
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT a.`id`, date_format(a.`fecha`,'%d/%m/%y'), a.`titulo`, a.`resumen`, r.relevancia, a.`muestra_calendario` FROM `anuncios_dashboard` a inner join relevancias r on r.id = a.`id_relevancia` WHERE 1 ";
                             

@@ -51,7 +51,6 @@ require("config.php"); ?>
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT `id`, `perfil` FROM `perfiles` WHERE anulado = 0 ";
                             

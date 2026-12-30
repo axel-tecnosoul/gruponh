@@ -968,7 +968,7 @@ Database::disconnect();?>
           let id_componente=t.find("td:first-child").html();
           if(t.hasClass('selected')){
             deselectRow(t);
-            $("#link_modificar_posicion").attr("href","#");
+            // $("#link_modificar_posicion").attr("href","#");
             $("#link_eliminar_posicion").data("id","");
             $("#link_ver_posicion_lc").attr("href","#");
 
@@ -985,7 +985,7 @@ Database::disconnect();?>
             });
             selectRow(t);
             //agregamos los links con el id_componente correspondiente
-            $("#link_modificar_posicion").attr("href","modificarPosicionListaCorte.php?id="+id_componente);
+            // $("#link_modificar_posicion").attr("href","modificarPosicionListaCorte_old.php?id="+id_componente);
             //$("#link_eliminar_posicion").attr("href","eliminarPosicionListaCorte.php?id="+id_componente);
             $("#link_eliminar_posicion").data("id",id_componente);
             $("#link_ver_posicion_lc").attr("href","verPosicionConjuntoListaCorte.php?id="+id_componente);

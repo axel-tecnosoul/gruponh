@@ -6,25 +6,33 @@ if (empty($_SESSION['user'])) {
 }
 require 'database.php';
 
-$id = null;
-if (!empty($_GET['id'])) {
-  $id = $_REQUEST['id'];
+$id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+if (!$id) {
+  header('Location: listarCertificadosMaestros.php');
+  exit;
 }
 
-if (null==$id) {
-  header("Location: listarCertificadosMaestros.php");
-}
-
-if (!empty($_POST)) {
-} else {
-  $pdo = Database::connect();
-  $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-  $sql = "SELECT cm.id, occ.numero AS numero_occ, c.nombre AS cliente, date_format(cm.fecha_emision,'%d/%m/%y') AS fecha_emision,date_format(cm.fecha_inicio,'%d/%m/%y') AS fecha_inicio,date_format(cm.fecha_fin,'%d/%m/%y') AS fecha_fin,m.moneda,cm.monto_total,cm.monto_acumulado_avances,cm.monto_acumulado_anticipos,cm.monto_acumulado_desacopios,cm.monto_acumulado_descuentos,cm.monto_acumulado_ajustes,cm.observaciones,cm.aprobado_cliente FROM certificados_maestros cm INNER JOIN occ ON cm.id_occ=occ.id INNER JOIN cuentas c ON c.id=occ.id_cuenta_cliente INNER JOIN monedas m ON cm.id_moneda=m.id WHERE cm.id = ? ";
-  $q = $pdo->prepare($sql);
-  $q->execute([$id]);
-  $data = $q->fetch(PDO::FETCH_ASSOC);
-  
+$pdo = Database::connect();
+$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$sql = "SELECT cm.id, occ.numero AS numero_occ, c.nombre AS cliente,
+    DATE_FORMAT(cm.fecha_emision,'%d/%m/%y') AS fecha_emision,
+    DATE_FORMAT(cm.fecha_inicio,'%d/%m/%y') AS fecha_inicio,
+    DATE_FORMAT(cm.fecha_fin,'%d/%m/%y') AS fecha_fin, m.moneda, cm.monto_total,
+    cm.monto_acumulado_avances, cm.monto_acumulado_anticipos,
+    cm.monto_acumulado_desacopios, cm.monto_acumulado_descuentos,
+    cm.monto_acumulado_ajustes, cm.observaciones, cm.aprobado_cliente
+  FROM certificados_maestros cm
+  INNER JOIN occ ON cm.id_occ = occ.id
+  LEFT JOIN cuentas c ON c.id = occ.id_cuenta_cliente
+  INNER JOIN monedas m ON cm.id_moneda = m.id
+  WHERE cm.id = ?";
+$q = $pdo->prepare($sql);
+$q->execute([$id]);
+$data = $q->fetch(PDO::FETCH_ASSOC);
+if (!$data) {
   Database::disconnect();
+  header('Location: listarCertificadosMaestros.php');
+  exit;
 }
 
 $id_occ = 0;
@@ -33,9 +41,6 @@ $occ_detalles = [];
 $unidades_medida = [];
 $lotes_editables = [];
 $proyectos_map = [];
-
-$pdo = Database::connect();
-$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
 $sql = "SELECT cm.id_occ, m.moneda FROM certificados_maestros cm INNER JOIN occ ON cm.id_occ = occ.id INNER JOIN monedas m ON occ.id_moneda = m.id WHERE cm.id = ?";
 $q = $pdo->prepare($sql);
@@ -253,7 +258,7 @@ Database::disconnect();?>
                               </div>
                                <div class="form-group row mb-2">
                                  <label class="col-sm-5 col-form-label font-weight-bold">Cliente</label>
-                                 <div class="col-sm-7"><span class="form-control-plaintext"><?=htmlspecialchars($data['cliente'] ?? '', ENT_QUOTES, 'UTF-8')?></span></div>
+                                 <div class="col-sm-7"><span class="form-control-plaintext"><?=escaparHtml($data['cliente'] ?? '—')?></span></div>
                                </div>
                               <div class="form-group row mb-2">
                                 <label class="col-sm-5 col-form-label font-weight-bold">Monto total</label>

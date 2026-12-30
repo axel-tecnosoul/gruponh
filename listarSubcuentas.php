@@ -54,7 +54,6 @@ require("config.php"); ?>
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT sc.`id`, c.nombre, sc.`nombre`, sc.`numero`, sc.`cbu`, sc.`id_cuenta` FROM `subcuentas` sc inner join cuentas c on c.id = sc.`id_cuenta` WHERE c.anulado = 0 ";
                             

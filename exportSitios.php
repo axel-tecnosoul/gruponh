@@ -2,7 +2,17 @@
 require("config.php");
 header('Content-Disposition: attachment; filename="sitios.xls"');
 include 'database.php';
-?>
+require_once __DIR__ . '/gestionComercial.php';
+
+$pdo = Database::connect();
+[$desde, $parametros] = consultaSitios(filtrosSitios($_GET), true);
+$sql = "SELECT s.id, e.empresa, s.nro_sitio, s.nro_subsitio, s.nombre, IF(s.activo, 'Activo', 'Inactivo'),
+    cue.nombre, s.direccion, CONCAT(CHAR(39), s.latitud), CONCAT(CHAR(39), s.longitud), s.observaciones,
+    COALESCE(CONVERT(p.nombre USING utf8mb4), CONCAT('País pendiente (', s.id_pais, ')')), prov.provincia, loc.localidad,
+    te.tipo, s.altura, s.ancho_cara, s.peso_estructura, tm.tipo, s.paso, s.beta, s.rugosidad
+    $desde ORDER BY e.empresa, s.nro_sitio, s.nro_subsitio";
+$consulta = $pdo->prepare($sql);
+$consulta->execute($parametros); ?>
 <!doctype html>
 <html lang="en">
 <head>
@@ -17,8 +27,11 @@ include 'database.php';
 					<thead>
 		                <tr>
 							  <th>ID</th>
-							  <th>Sitio / Subsitio</th>
-							  <th>Nombre</th>
+                              <th>Empresa</th>
+                              <th>Sitio</th>
+                              <th>Subsitio</th>
+                              <th>Nombre</th>
+                              <th>Estado</th>
 							  <th>Dueño</th>
 							  <th>Dirección</th>
 							  <th>Latitud</th>
@@ -38,44 +51,14 @@ include 'database.php';
 		                </tr>
 		              </thead>
 		             <tbody>
-		              <?php     
-						$pdo = Database::connect();
-						$sql = " SELECT s.`id`, s.nro_sitio, s.nro_subsitio, s.`nombre`, cue.`nombre`, s.`direccion`, s.`latitud`, s.`longitud`, s.`observaciones`, p.`nombre`, prov.`provincia`, loc.`localidad`, te.`tipo`, s.`altura`, s.`ancho_cara`, s.`peso_estructura`, tm.`tipo`, s.`paso`, s.`beta`, s.`rugosidad` FROM `sitios` s left join sitios s2 on s2.id = s.id_sitio_superior inner join paises p on p.id = s.id_pais inner join provincias prov on prov.id = s.id_provincia inner join localidades loc on loc.id = s.id_localidad left join tipos_estructura te on te.id = s.id_tipo_estructura left join tipos_montaje tm on tm.id = s.id_tipo_montaje inner join cuentas cue on cue.id = s.`id_cuenta_duenio` WHERE 1 ";	
-						if (!empty($_GET['nro'])) {
-							$sql .= " and s.nro_sitio = ".$_GET['nro'];
-						}
-						if (!empty($_GET['nombre'])) {
-							$sql .= " and s.nombre like '%".$_GET['nombre']."%'";
-						}
-						if (!empty($_GET['cliente'])) {
-							$sql .= " and cue.`nombre` like '%".$_GET['cliente']."%'";
-						}
-						
-						foreach ($pdo->query($sql) as $row) {
-							echo '<tr>';
-								echo '<td>'. $row[0] . '</td>';
-                                echo '<td>'. $row[1] . ' / '. $row[2] . '</td>';
-                                echo '<td>'. $row[3] . '</td>';
-								echo '<td>'. $row[4] . '</td>';
-                                echo '<td>'. $row[5] . '</td>';
-                                echo '<td>'. "'".$row[6] . '</td>';
-                                echo '<td>'. "'".$row[7] . '</td>';
-                                echo '<td>'. $row[8] . '</td>';
-                                echo '<td>'. $row[9] . '</td>';
-                                echo '<td>'. $row[10] . '</td>';
-								echo '<td>'. $row[11] . '</td>';
-								echo '<td>'. $row[12] . '</td>';
-								echo '<td>'. $row[13] . '</td>';
-								echo '<td>'. $row[14] . '</td>';
-								echo '<td>'. $row[15] . '</td>';
-								echo '<td>'. $row[16] . '</td>';
-								echo '<td>'. $row[17] . '</td>';
-								echo '<td>'. $row[18] . '</td>';
-								echo '<td>'. $row[19] . '</td>';
-							echo '</tr>';
-					   }
-					   Database::disconnect();
-					  ?>
+                            <?php while ($fila = $consulta->fetch(PDO::FETCH_NUM)) { ?>
+                                <tr><?php
+                                    foreach ($fila as $valor) { ?>
+                                        <td><?=escaparHtml((string)$valor)?></td><?php
+                                    } ?>
+                                </tr><?php
+                            }
+                            Database::disconnect(); ?>
 				      </tbody>
 					</table>
 				</div>

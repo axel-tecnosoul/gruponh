@@ -376,6 +376,7 @@ $seleccionarTodosEstadosProyecto = !empty($_POST) && empty($estadosProyectoSelec
     <script src="assets/js/config.js"></script>
     <!-- Plugins JS start-->
     <script src="assets/js/datatable/datatables/jquery.dataTables.min.js"></script>
+    <script src="assets/js/retorno-tarea.js"></script>
     <script src="assets/js/datatable/datatable-extension/dataTables.buttons.min.js"></script>
     <script src="assets/js/datatable/datatable-extension/jszip.min.js"></script>
     <script src="assets/js/datatable/datatable-extension/buttons.colVis.min.js"></script>
@@ -448,7 +449,10 @@ $seleccionarTodosEstadosProyecto = !empty($_POST) && empty($estadosProyectoSelec
         $(this).html( '<input type="text" size="'+title.length+'" placeholder="'+title+'" />' );
     } );
 	$('#dataTables-example666').DataTable({
-       stateSave: false,
+       stateSave: true,
+        stateDuration: -1,
+        stateLoadCallback: cargarEstadoAlVolver,
+        initComplete: restaurarListadoTarea,
         ajax: urlAjaxProyectos(filtrosProyectos),
         responsive: false,
         serverSide: true,
@@ -463,7 +467,7 @@ $seleccionarTodosEstadosProyecto = !empty($_POST) && empty($estadosProyectoSelec
 
             if (cellText.length > maxLength) {
                 var truncatedText = cellText.substring(0, maxLength) + '...';
-                cell.html('<span title="' + cellText + '">' + truncatedText + '</span>');
+                cell.empty().append($('<span>').attr('title', cellText).text(truncatedText));
             }
         },
 		dom: 'Bfrtp<"bottom"l>',
@@ -856,7 +860,7 @@ $seleccionarTodosEstadosProyecto = !empty($_POST) && empty($estadosProyectoSelec
             $(rowNode).removeClass("selected");
           });
           selectRow(t);
-          $("#link_ver_tarea").attr("href","verTarea.php?id="+id_tarea);
+          $("#link_ver_tarea").attr("href","verTarea.php?id=" + id_tarea + "&origen=proyectos");
           $("#link_modificar_tarea").attr("href","modificarTarea.php?id="+id_tarea);
           if (tt == 'Computos') {
 			if (tiene_computo == 'No') {
@@ -877,12 +881,22 @@ $seleccionarTodosEstadosProyecto = !empty($_POST) && empty($estadosProyectoSelec
           prepararConfirmacion("#link_eliminar_tarea", "#modalEliminarTarea", "eliminarTarea.php?id=" + id_tarea, t);
         }
 		  });
+    function parametrosListadoProyectos() {
+        return $.param({
+            nro: $('#nro').val(),
+            nombre: $('#nombre').val(),
+            cliente: $('#cliente').val(),
+            linea: $('#id_linea_negocio').val(),
+            empresa: $('#id_empresa').val(),
+            estado: ($('#id_estado').val() || []).join(',')
+        });
+    }
     function jsExportar() {
-		document.location.href="exportProyectos.php?nro="+document.getElementById('nro').value+"&nombre="+document.getElementById('nombre').value+"&cliente="+document.getElementById('cliente').value+"&linea="+document.getElementById('id_linea_negocio').value+"&empresa="+document.getElementById('id_empresa').value+"&estado="+document.getElementById('id_estado').value;
-	}
-	function jsMapa() {
-		document.location.href="mapaProyectos.php?nro="+document.getElementById('nro').value+"&nombre="+document.getElementById('nombre').value+"&cliente="+document.getElementById('cliente').value+"&linea="+document.getElementById('id_linea_negocio').value+"&empresa="+document.getElementById('id_empresa').value+"&estado="+document.getElementById('id_estado').value;
-	}
+        document.location.href = 'exportProyectos.php?' + parametrosListadoProyectos();
+    }
+    function jsMapa() {
+        document.location.href = 'mapaProyectos.php?' + parametrosListadoProyectos();
+    }
     
     </script>
     <script src="https://cdn.datatables.net/plug-ins/1.10.15/i18n/Spanish.json"></script>

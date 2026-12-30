@@ -1,6 +1,7 @@
 <?php
 require("config.php");
 include 'database.php';
+require_once __DIR__ . '/gestionComercial.php';
 require_once __DIR__ . '/FacturacionARCA.php';
 
 $facturaAutorizada = FacturacionARCA::condicionFacturaAutorizadaSQL('fv');
@@ -52,7 +53,6 @@ if ($hayOrden) {
   $orderBy = " ORDER BY p.`id` " . $dirDefault . " ";
 }
 
-$columns = $_GET['columns'];
 
 $fields = [ 
 	"p.`id`", 
@@ -73,15 +73,7 @@ $fields = [
 	"emp.`empresa`"
 ];
 
-$where = ' 1 and p.anulado = 0 ';
-if (!empty($_GET['linea'])) $where .= ' and ln.id = '.$_GET['linea'];
-if (!empty($_GET['estado'])) {
-	$where .= ' and ep.id in ('.$_GET['estado'].') ';
-}
-if (!empty($_GET['nro'])) $where .= ' and (p.nro = '.$_GET['nro'].' or s.nro_sitio = '.$_GET['nro'].') ';
-if (!empty($_GET['nombre'])) $where .= " and p.nombre like '%".$_GET['nombre']."%' ";
-if (!empty($_GET['cliente'])) $where .= " and c.nombre like '%".$_GET['cliente']."%' ";
-if (!empty($_GET['empresa'])) $where .= ' and s.id_empresa = '.(int)$_GET['empresa'].' ';
+[$where, $parametros] = condicionesProyectos($_GET);
 
 // Buscadores del pie de la tabla: búsqueda global y por columna (serverSide).
 // El índice es el de la columna visible; los montos se calculan en PHP y no son filtrables por SQL.
@@ -90,7 +82,7 @@ $columnasBusqueda = [
 	"p.`id`",                                   // 1 Proy (oculta)
 	"p.nro",                                    // 2 Proy
 	"p.nombre",                                 // 3 Nombre
-	"emp.`empresa`",                            // 4 Empresa
+    campoEmpresaListado('emp.empresa'),
 	"p.`descripcion`",                          // 5 Descripción
 	"c.nombre",                                 // 6 Cliente
 	"ep.`estado`",                              // 7 Estado
@@ -103,40 +95,15 @@ $columnasBusqueda = [
 	"p.`tags`",                                 // 20 Claves
 ];
 
-// Buscador global del DataTable.
-$searchValue = isset($_GET['search']['value']) ? trim($_GET['search']['value']) : '';
-if ($searchValue !== '') {
-	$like = $pdo->quote('%' . $searchValue . '%');
-	$likes = array();
-	foreach ($columnasBusqueda as $campo) {
-		if ($campo === null) continue;
-		$likes[] = $campo . ' LIKE ' . $like;
-	}
-	if (!empty($likes)) {
-		$where .= ' and (' . implode(' or ', $likes) . ') ';
-	}
-}
-
-// Buscadores del pie: DataTables serverSide envía columns[i][search][value].
-if (isset($_GET['columns']) && is_array($_GET['columns'])) {
-	foreach ($columnasBusqueda as $indice => $campo) {
-		if ($campo === null) continue;
-		$valor = isset($_GET['columns'][$indice]['search']['value'])
-			? trim($_GET['columns'][$indice]['search']['value'])
-			: '';
-		if ($valor !== '') {
-			$where .= ' and ' . $campo . ' LIKE ' . $pdo->quote('%' . $valor . '%') . ' ';
-		}
-	}
-}
+aplicarBusquedaListado($columnasBusqueda, $where, $parametros);
 
 
 $adicionales = false;
 
 
 
-$length = $_GET['length'];
-$start = $_GET['start'];
+$length = max(1, min(1000, (int)($_GET['length'] ?? 10)));
+$start = max(0, (int)($_GET['start'] ?? 0));
 
 $from=" FROM `proyectos` p inner join lineas_negocio ln on ln.id = p.`id_linea_negocio` inner join tipos_proyecto tp on tp.id = p.`id_tipo_proyecto` inner join estados_proyecto ep on ep.id = p.`id_estado_proyecto` inner join sitios s on s.id = p.id_sitio inner join cuentas c on c.id = p.id_cliente inner join cuentas c2 on c2.id = p.id_gerente left join empresas emp on emp.id = s.id_empresa ";
 
@@ -145,18 +112,17 @@ $countSt = $pdo->query($countSql);
 $total = $countSt->fetch()['Total'];
 
 
-$queryFiltered="SELECT COUNT($fields[0]) AS recordsFiltered $from ".($where ? "WHERE $where " : '');
-$resFilterLength = $pdo->query($queryFiltered);
-$recordsFiltered = $resFilterLength->fetch()['recordsFiltered'];
-
-$campos=implode(",", $fields);
-
-$sql = "SELECT $campos $from ".($where ? "WHERE $where " : '')."$orderBy LIMIT $length OFFSET $start";
-
-$st = $pdo->query($sql);
+$queryFiltered = "SELECT COUNT(p.id) $from WHERE $where";
+$resFilterLength = $pdo->prepare($queryFiltered);
+$resFilterLength->execute($parametros);
+$recordsFiltered = (int)$resFilterLength->fetchColumn();
+$campos = implode(',', $fields);
+$sql = "SELECT $campos $from WHERE $where $orderBy LIMIT $length OFFSET $start";
+$st = $pdo->prepare($sql);
+$st->execute($parametros);
 
 if ($st) {
-  foreach ($pdo->query($sql) as $row) {
+    while ($row = $st->fetch(PDO::FETCH_BOTH)) {
 	  
 	$presupuestoS = 0;
 	$presupuestoUSD = 0;
@@ -211,12 +177,13 @@ if ($st) {
 	$facturadoDolares = number_format($facturadoUSD,2);
 	$pagadoDolares = number_format($pagadoUSD,2);
 		
+      $row = array_map('escaparHtml', $row);
 	$aContactos[]=[
       $row[1] .' / '.$row[2],
       $row[0],
 	  $row[14],
 	  $row[3],
-	  $row[15],
+      empresaEnColumna($row[15]),
 	  $row[4],
 	  $row[5],
 	  $row[6],
@@ -239,6 +206,7 @@ if ($st) {
   Database::disconnect();
 
   echo json_encode([
+    'draw' => (int)($_GET['draw'] ?? 0),
     'data' => $aContactos,
     'recordsTotal' => $total,
     'recordsFiltered' => $recordsFiltered,

@@ -1,4 +1,8 @@
 <?php
+    // Archivo histórico. El esquema actual ya no contiene listas_corte_detalle_posiciones.
+    http_response_code(410);
+    exit;
+
     require("config.php");
     if (empty($_SESSION['user'])) {
         header("Location: index.php");

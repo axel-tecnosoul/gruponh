@@ -1,4 +1,8 @@
 <?php
+// Archivo histórico. Las revisiones actuales se crean en nuevaRevisionListaCorte.php.
+http_response_code(410);
+exit;
+
 require("config.php");
 require_once("PHPMailer/class.phpmailer.php");
 require_once("PHPMailer/class.smtp.php");
@@ -1204,7 +1208,7 @@ Database::disconnect();?>
           let id_posicion=t.find("td:first-child").html();
           if(t.hasClass('selected')){
             deselectRow(t);
-            $("#link_modificar_posicion").attr("href","#");
+            // $("#link_modificar_posicion").attr("href","#");
             $("#link_eliminar_posicion").data("id","");
             $("#link_ver_posicion_lc").attr("href","#");
 
@@ -1229,7 +1233,7 @@ Database::disconnect();?>
             });
             selectRow(t);
             //agregamos los links con el id_posicion correspondiente
-            $("#link_modificar_posicion").attr("href","modificarPosicionListaCorte.php?id="+id_posicion);
+            // $("#link_modificar_posicion").attr("href","modificarPosicionListaCorte_old.php?id="+id_posicion);
             //$("#link_eliminar_posicion").attr("href","eliminarPosicionListaCorte.php?id="+id_posicion);
             $("#link_eliminar_posicion").data("id",id_posicion);
             $("#link_ver_posicion_lc").attr("href","verPosicionConjuntoListaCorte.php?id="+id_posicion);

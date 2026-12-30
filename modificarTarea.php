@@ -6,6 +6,7 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/gestionComercial.php';
 
     $id = null;
     if (!empty($_GET['id'])) {
@@ -100,7 +101,7 @@
 								if ($fila['id'] == $data['id_proyecto']) {
                                         echo " selected ";
 								}
-				echo ">".$fila['empresa'].' | '.$fila['nro_sitio'].'-'.$fila['nro_subsitio'].'-'.$fila['nro'].': '.$fila['nombre']."</option>";
+				echo ">".escaparHtml(empresaEnColumna($fila['empresa'])).' | '.$fila['nro_sitio'].'-'.$fila['nro_subsitio'].'-'.$fila['nro'].': '.escaparHtml($fila['nombre'])."</option>";
 							}
 							Database::disconnect();
 							?>

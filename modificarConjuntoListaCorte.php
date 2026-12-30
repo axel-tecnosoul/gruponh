@@ -1,4 +1,8 @@
 <?php
+    // Archivo histórico. Los conjuntos se editan en nuevaListaCorteConjuntos.php.
+    http_response_code(410);
+    exit;
+
     require("config.php");
     if (empty($_SESSION['user'])) {
         header("Location: index.php");
@@ -10,32 +14,30 @@
     $prodQuery = $prod ? '?prod=' . $prod : '';
     $prodParam = $prod ? '&prod=' . $prod : '';
 
-    $id = null;
-    if (!empty($_GET['id'])) {
-        $id = $_REQUEST['id'];
+    $desdeConjunto = isset($_POST['btn1']) || isset($_POST['btn2']);
+    if ($desdeConjunto) {
+        $id = filter_input(INPUT_POST, 'id_conjunto', FILTER_VALIDATE_INT);
+    } else {
+        $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
     }
-    if (!empty($_POST['id_conjunto'])) {
-      $id = $_REQUEST['id_conjunto'];
-    }
-    
-    
-    if (null==$id) {
+    if (!$id || $id < 1) {
         header("Location: listarListasCorte.php$prodQuery");
+        exit;
     }
-    
+
     if (!empty($_POST)) {
         
         // insert data
         $pdo = Database::connect();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-        if(isset($_POST["btn1"]) or isset($_POST["btn2"])){
+        if ($desdeConjunto) {
         
           $sql = "UPDATE listas_corte_conjuntos set nombre = ?, cantidad = ?, id_estado_lista_corte_conjuntos = ? where id = ?";
           $q = $pdo->prepare($sql);
-          $q->execute([$_POST['nombre'],$_POST['cantidad'],$_POST['id_estado_conjunto'],$_POST['id_conjunto']]);
+          $q->execute([$_POST['nombre'],$_POST['cantidad'],$_POST['id_estado_conjunto'],$id]);
 
-          recalcularPesoConjunto($pdo, (int)$_POST['id_conjunto']);
+          recalcularPesoConjunto($pdo, $id);
 
           $sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Modificación de conjunto de lista de corte','Listas de Corte','imprimirListaCorte.php?id=".$_GET["id_lista_corte"]."')";
           $q = $pdo->prepare($sql);
@@ -58,20 +60,20 @@
           }else{
             //echo "btn2";
             //die();
-            header("Location: nuevaListaCortePosiciones.php?id_lista_corte_conjunto=".$_POST['id_conjunto'].$prodParam);
+            header("Location: nuevaListaCortePosiciones.php?id_lista_corte_conjunto=".$id.$prodParam);
           }
         
         }else{
           
           $sql = "UPDATE listas_corte_conjuntos set nombre = ?, cantidad = ?, id_estado_lista_corte_conjuntos = ? where id = ?";
           $q = $pdo->prepare($sql);
-          $q->execute([$_POST['nombre'],$_POST['cantidad'],$_POST['id_estado_lista_corte_conjuntos'],$_GET['id']]);
+          $q->execute([$_POST['nombre'],$_POST['cantidad'],$_POST['id_estado_lista_corte_conjuntos'],$id]);
 
-          recalcularPesoConjunto($pdo, (int)$_GET['id']);
+          recalcularPesoConjunto($pdo, $id);
 
-          $sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Modificación de conjunto de lista de corte','Listas de Corte','verConjunto.php?id=$id')";
+          $sql = "INSERT INTO logs (fecha_hora, id_usuario, detalle_accion,modulo,link) VALUES (now(),?,'Modificación de conjunto de lista de corte','Listas de Corte',?)";
           $q = $pdo->prepare($sql);
-          $q->execute(array($_SESSION['user']['id']));
+          $q->execute([$_SESSION['user']['id'], 'verConjuntoListaCorte.php?id=' . $id . $prodParam]);
 
           Database::disconnect();
         

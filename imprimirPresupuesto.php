@@ -43,7 +43,7 @@ $sql = "SELECT p.id, p.nro, p.id_empresa, p.nro_revision, p.fecha, p.id_cuenta, 
                p.es_marco, p.id_linea_negocio, p.certificacion, p.forma_pago,
                p.plazo_entrega_dias, p.validez_oferta_dias, p.anulado,
                DATE_FORMAT(p.fecha, '%d/%m/%Y') AS fecha_formateada,
-               e.empresa, c.nombre AS cliente, c.razon_social, c.cuit, c.direccion,
+               e.empresa, COALESCE(NULLIF(c.nombre, ''), p.cliente_origen) AS cliente, c.razon_social, c.cuit, c.direccion,
                c.telefono, c.email, m.moneda, ln.linea_negocio, u.usuario
         FROM presupuestos p
         LEFT JOIN empresas e ON e.id = p.id_empresa

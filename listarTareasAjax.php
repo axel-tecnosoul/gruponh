@@ -1,6 +1,7 @@
 <?php
 require("config.php");
 include 'database.php';
+require_once __DIR__ . '/gestionComercial.php';
 
 $aContactos = [];
 $pdo = Database::connect();
@@ -9,10 +10,7 @@ $draw   = isset($_GET['draw'])   ? intval($_GET['draw'])   : 1;
 $length = isset($_GET['length']) ? intval($_GET['length']) : 10;
 $start  = isset($_GET['start'])  ? intval($_GET['start'])  : 0;
 
-$nro           = isset($_GET['nro'])           ? trim($_GET['nro'])           : "";
-$id_tipo_tarea = isset($_GET['id_tipo_tarea']) ? trim($_GET['id_tipo_tarea']) : "";
-$completada    = isset($_GET['completada'])    ? trim($_GET['completada'])    : "";
-$orden         = isset($_GET['orden'])         ? trim($_GET['orden'])         : "t.id asc";
+$orden = textoFiltroComercial($_GET, 'orden');
 $submitted     = isset($_GET['submitted']) ? $_GET['submitted'] : "0";
 
 $sqlComputoId = "(SELECT c.id FROM computos c WHERE c.id_tarea = t.id AND c.id_estado NOT IN (6, 7) ORDER BY c.nro_revision DESC, c.id DESC LIMIT 1)";
@@ -59,47 +57,20 @@ $fields = [
     "tt.id",
     "CASE WHEN t.fecha_inicio_real IS NOT NULL AND t.fecha_inicio_real <> '0000-00-00' THEN 'Si' ELSE 'No' END",
     $sqlIdEntregable,
-    $sqlNroEntregable
+    $sqlNroEntregable,
+    'emp.empresa'
 ];
 
 $from = " FROM `tareas` t
           INNER JOIN proyectos p    ON p.id   = t.`id_proyecto`
           INNER JOIN sitios s       ON s.id   = p.id_sitio
+          INNER JOIN empresas emp ON emp.id = s.id_empresa
           INNER JOIN sectores sec   ON sec.id  = t.`id_sector`
           INNER JOIN tipos_tarea tt ON tt.id   = t.`id_tipo_tarea`
           LEFT  JOIN cuentas c      ON c.id    = t.`id_coordinador`
           LEFT  JOIN cuentas c2     ON c2.id   = t.`id_recurso` ";
 
-$where = " t.anulado = 0 AND p.anulado = 0 ";
-
-if (!empty($id_tipo_tarea)) {
-    $where .= " AND tt.id = " . intval($id_tipo_tarea);
-}
-
-if ($nro !== "") {
-    $ex = explode("-", $nro);
-    if (count($ex) >= 3) {
-        $sitio    = intval($ex[0]);
-        $subsitio = intval($ex[1]);
-        $proyecto = intval($ex[2]);
-        $where .= " AND s.nro_sitio = $sitio AND s.nro_subsitio = $subsitio AND p.nro = $proyecto ";
-    } elseif (count($ex) == 2) {
-        $sitio    = intval($ex[0]);
-        $subsitio = intval($ex[1]);
-        $where .= " AND s.nro_sitio = $sitio AND s.nro_subsitio = $subsitio ";
-    } else {
-        $val   = intval($nro);
-        $where .= " AND (p.nro = $val OR s.nro_sitio = $val OR s.nro_subsitio = $val) ";
-    }
-}
-
-if ($completada !== "") {
-    if ($completada == "1") {
-        $where .= " AND date_format(t.`fecha_fin_real`,'%d/%m/%y') != '00/00/00' ";
-    } elseif ($completada == "0") {
-        $where .= " AND date_format(t.`fecha_fin_real`,'%d/%m/%y') = '00/00/00' ";
-    }
-}
+[$where, $parametros] = condicionesTareas($_GET);
 
 $colSearchMap = [
     1  => ["campo" => "s.nro_sitio",                                    "tipo" => "texto"],
@@ -121,40 +92,11 @@ $colSearchMap = [
     17 => ["campo" => $sqlNroEntregable, "tipo" => "texto"],
 ];
 
-if (isset($_GET['columns']) && is_array($_GET['columns'])) {
-    foreach ($colSearchMap as $idx => $info) {
-        $val = isset($_GET['columns'][$idx]['search']['value'])
-               ? trim($_GET['columns'][$idx]['search']['value'])
-               : '';
-        if ($val !== '') {
-            $valQ   = $pdo->quote("%" . $val . "%");
-            $where .= " AND {$info['campo']} LIKE $valQ ";
-        }
-    }
+$camposBusqueda = [1 => campoEmpresaListado('emp.empresa')];
+foreach ($colSearchMap as $indice => $campo) {
+    $camposBusqueda[$indice + 1] = $campo['campo'];
 }
-
-$searchValue = isset($_GET['search']['value']) ? trim($_GET['search']['value']) : '';
-if ($searchValue !== '') {
-    $s = $pdo->quote("%" . $searchValue . "%");
-    $where .= " AND (
-        s.nro_sitio                                          LIKE $s OR
-        s.nro_subsitio                                       LIKE $s OR
-        p.nro                                                LIKE $s OR
-        p.nombre                                             LIKE $s OR
-        t.estructura                                         LIKE $s OR
-        sec.sector                                           LIKE $s OR
-        tt.tipo                                              LIKE $s OR
-        c2.nombre                                            LIKE $s OR
-        c.nombre                                             LIKE $s OR
-        t.observaciones                                      LIKE $s OR
-        date_format(t.`fecha_inicio_estimada`,'%d/%m/%y')   LIKE $s OR
-        date_format(t.`fecha_fin_estimada`,'%d/%m/%y')       LIKE $s OR
-        date_format(t.`fecha_inicio_real`,'%d/%m/%y')        LIKE $s OR
-        date_format(t.`fecha_fin_real`,'%d/%m/%y')           LIKE $s OR
-        CASE WHEN t.fecha_inicio_real IS NOT NULL AND t.fecha_inicio_real <> '0000-00-00' THEN 'Si' ELSE 'No' END LIKE $s OR
-        COALESCE($sqlNroEntregable, '') LIKE $s
-    )";
-}
+aplicarBusquedaListado($camposBusqueda, $where, $parametros);
 
 $colOrderMap = [
     1  => 's.nro_sitio',
@@ -186,8 +128,10 @@ if (
     $orderColIdx = intval($_GET['order'][0]['column']);
     $orderDir    = ($_GET['order'][0]['dir'] === 'desc') ? 'DESC' : 'ASC';
 
-    if ($orderColIdx >= 1 && isset($colOrderMap[$orderColIdx])) {
-        $ordenSQL = $colOrderMap[$orderColIdx] . " " . $orderDir;
+    if ($orderColIdx === 1) {
+        $ordenSQL = 'emp.empresa ' . $orderDir;
+    } elseif (isset($colOrderMap[$orderColIdx - 1])) {
+        $ordenSQL = $colOrderMap[$orderColIdx - 1] . ' ' . $orderDir;
     }
 }
 
@@ -195,11 +139,16 @@ $countSql        = "SELECT COUNT(t.`id`) AS Total $from WHERE t.anulado = 0 AND 
 $total           = $pdo->query($countSql)->fetch()['Total'];
 
 $queryFiltered   = "SELECT COUNT(t.`id`) AS recordsFiltered $from WHERE $where";
-$recordsFiltered = $pdo->query($queryFiltered)->fetch()['recordsFiltered'];
+$resFilterLength = $pdo->prepare($queryFiltered);
+$resFilterLength->execute($parametros);
+$recordsFiltered = (int)$resFilterLength->fetchColumn();
 
 $campos = implode(",", $fields);
-$sql    = "SELECT $campos $from WHERE $where ORDER BY $ordenSQL LIMIT $length OFFSET $start";
-$st     = $pdo->query($sql);
+$length = max(1, min(1000, $length));
+$start = max(0, $start);
+$sql = "SELECT $campos $from WHERE $where ORDER BY $ordenSQL, t.id LIMIT $length OFFSET $start";
+$st = $pdo->prepare($sql);
+$st->execute($parametros);
 
 if ($st) {
     while ($row = $st->fetch(PDO::FETCH_NUM)) {
@@ -216,8 +165,10 @@ if ($st) {
             $nroEntregableHtml = '<a href="' . $paginaEntregable . '?id=' . $idEntregable . '" target="_blank" title="' . $tituloEntregable . '"><i class="fa fa-file-text-o" style="margin-right: 5px;"></i>' . htmlspecialchars($nroEntregable, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</a>';
         }
 
-        $aContactos[] = [
-            $row[0],
+    $row = array_map('escaparHtml', $row);
+    $aContactos[] = [
+      $row[0],
+      empresaEnColumna($row[25]),
             $row[13],
             $row[14],
             $row[15],

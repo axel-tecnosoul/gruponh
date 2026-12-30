@@ -5,6 +5,7 @@ if (empty($_SESSION['user'])) {
   die("Redirecting to index.php");
 }
 require 'database.php';
+require_once __DIR__ . '/gestionComercial.php';
 
 $id = null;
 if (!empty($_GET['id'])) {
@@ -21,6 +22,15 @@ $sql = "SELECT p.id, p.id_sitio, s.latitud, s.longitud, p.descripcion, p.id_tipo
 $q = $pdo->prepare($sql);
 $q->execute([$id]);
 $data = $q->fetch(PDO::FETCH_ASSOC);
+        $sitioProyecto = '';
+        if ($data) {
+            $consultaSitio = $pdo->prepare('SELECT s.*, e.empresa FROM sitios s JOIN empresas e ON e.id = s.id_empresa WHERE s.id = ?');
+            $consultaSitio->execute([$data['id_sitio']]);
+            $sitio = $consultaSitio->fetch(PDO::FETCH_ASSOC);
+            if ($sitio) {
+                $sitioProyecto = descripcionSitioProyecto($sitio, false);
+            }
+        }
 
 if (!$data) {
   Database::disconnect();
@@ -68,27 +78,12 @@ if (!$data) {
                     <div class="card-body">
                       <div class="row">
                         <div class="col">
-                          <div class="form-group row">
-                            <label class="col-sm-3 col-form-label">Sitio</label>
-                            <div class="col-sm-9">
-                              <select name="id_sitio" id="id_sitio" class="js-example-basic-single col-sm-12" required="required">
-                                <option value="">Seleccione...</option><?php
-                                $pdo = Database::connect();
-                                $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-                                $sqlZon = "SELECT id, nombre,nro_sitio,nro_subsitio FROM sitios WHERE 1 ";
-                                $q = $pdo->prepare($sqlZon);
-                                $q->execute();
-                                while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-                                  $selected = "";
-                                  if ($fila['id'] == $data['id_sitio']) {
-                                    $selected = " selected ";
-                                  }?>
-                                  <option value='<?=$fila['id']?>'  <?=$selected?>><?=$fila['nombre'].' ('.$fila['nro_sitio'].' / '.$fila['nro_subsitio'].')'?></option><?php
-                                }
-                                Database::disconnect();?>
-                              </select>
+                            <div class="form-group row">
+                                <span class="col-sm-3 col-form-label">Sitio</span>
+                                <div class="col-sm-9">
+                                    <p class="form-control-plaintext mb-0"><?=escaparHtml($sitioProyecto)?></p>
+                                </div>
                             </div>
-                          </div>
                           <div class="form-group row">
                             <label class="col-sm-3 col-form-label">Nombre</label>
                             <div class="col-sm-9">

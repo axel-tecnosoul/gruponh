@@ -6,14 +6,17 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/gestionComercial.php';
 
-    $id = null;
-    if (!empty($_GET['id'])) {
-        $id = $_REQUEST['id'];
+    if (!tienePermiso(278)) {
+        http_response_code(403);
+        exit('No tenés permiso para modificar proyectos.');
     }
-    
-    if (null==$id) {
-        header("Location: listarProyectos.php");
+
+    $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
+    if (!$id || $id < 1) {
+        header('Location: listarProyectos.php');
+        exit;
     }
     
     if (!empty($_POST)) {
@@ -25,17 +28,40 @@
 			$projectQuery = $pdo->prepare('SELECT `nro`, `id_sitio` FROM `proyectos` WHERE `id` = ? FOR UPDATE');
 			$projectQuery->execute([$id]);
 			$currentProject = $projectQuery->fetch(PDO::FETCH_ASSOC);
-			if (!$currentProject) throw new RuntimeException('No se encontró el proyecto.');
+			if (!$currentProject) {
+                throw new DomainException('No se encontró el proyecto.');
+            }
 
 			$currentSiteId = (int)$currentProject['id_sitio'];
-			$targetSiteId = (int)($_POST['id_sitio'] ?? 0);
-			$siteLocks = $pdo->prepare('SELECT `id` FROM `sitios` WHERE `id` IN (?, ?) ORDER BY `id` FOR UPDATE');
-			$siteLocks->execute([$currentSiteId, $targetSiteId]);
-			$lockedSites = array_map('intval', $siteLocks->fetchAll(PDO::FETCH_COLUMN));
-			if (!in_array($targetSiteId, $lockedSites, true)) throw new RuntimeException('Seleccione un sitio válido.');
+			$sitioInicial = filter_var($_POST['sitio_inicial'] ?? null, FILTER_VALIDATE_INT);
+            if ($sitioInicial !== $currentSiteId) {
+                throw new DomainException('El proyecto cambió de sitio mientras editabas. Revisá los datos antes de guardar.');
+            }
+            $targetSiteId = filter_var($_POST['id_sitio'] ?? null, FILTER_VALIDATE_INT);
+            if (!$targetSiteId || $targetSiteId < 1) {
+                throw new DomainException('Seleccioná un sitio válido.');
+            }
+            $siteLocks = $pdo->prepare('SELECT id, activo FROM sitios WHERE id IN (?, ?) ORDER BY id FOR UPDATE');
+            $siteLocks->execute([$currentSiteId, $targetSiteId]);
+            $estadosSitios = $siteLocks->fetchAll(PDO::FETCH_KEY_PAIR);
+            if (!isset($estadosSitios[$targetSiteId])) {
+                throw new DomainException('Seleccioná un sitio válido.');
+            }
+            if (!(int)$estadosSitios[$targetSiteId]) {
+                if ($currentSiteId !== $targetSiteId) {
+                    throw new DomainException('No se puede trasladar el proyecto a un sitio inactivo.');
+                }
+                if ((int)textoFiltroComercial($_POST, 'id_estado_proyecto') !== ESTADO_PROYECTO_TERMINADO) {
+                    throw new DomainException('Reactivá el sitio antes de reabrir el proyecto.');
+                }
+            }
 
 			$nroProyecto = (int)$currentProject['nro'];
 			if ($currentSiteId !== $targetSiteId) {
+                $motivo = motivoBloqueoProyecto($pdo, $id);
+                if ($motivo !== '') {
+                    throw new DomainException($motivo);
+                }
 				$nextNumber = $pdo->prepare('SELECT COALESCE(MAX(`nro`), 0) + 1 FROM `proyectos` WHERE `id_sitio` = ?');
 				$nextNumber->execute([$targetSiteId]);
 				$nroProyecto = (int)$nextNumber->fetchColumn();
@@ -50,15 +76,13 @@
 			$q->execute([$_SESSION['user']['id'], 'verProyecto.php?id=' . $id]);
 			$pdo->commit();
 		} catch (Throwable $exception) {
-			if ($pdo->inTransaction()) $pdo->rollBack();
-			Database::disconnect();
-			http_response_code(400);
-			exit('No se pudo modificar el proyecto: ' . htmlspecialchars($exception->getMessage(), ENT_QUOTES, 'UTF-8'));
+            volverConErrorComercial($pdo, $exception, 'modificarProyecto.php?id=' . $id);
 		}
         
         Database::disconnect();
         
         header("Location: listarProyectos.php");
+        exit;
     } else {
         $pdo = Database::connect();
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -66,7 +90,26 @@
         $q = $pdo->prepare($sql);
         $q->execute([$id]);
         $data = $q->fetch(PDO::FETCH_ASSOC);
-        
+        if (!$data) {
+            header('Location: listarProyectos.php');
+            exit;
+        }
+        $idSeleccionado = (int)$data['id_sitio'];
+        $bloqueoSitio = motivoBloqueoProyecto($pdo, $id);
+        $ayudaSitio = $bloqueoSitio;
+        if ($bloqueoSitio === '') {
+            $ayudaSitio = 'Al cambiar de sitio, el proyecto recibe el próximo número del destino. Si era el último del origen, podrá reutilizarse.';
+        }
+        $sitiosDisponibles = sitiosParaProyecto($pdo, $idSeleccionado, $bloqueoSitio !== '');
+        $sitioFijo = 'Sitio sin identificar';
+        foreach ($sitiosDisponibles as $opcion) {
+            if ((int)$opcion['id'] === $idSeleccionado) {
+                $sitioFijo = descripcionSitioProyecto($opcion, false);
+            }
+            if ((int)$opcion['id'] === $idSeleccionado && !(int)$opcion['activo']) {
+                $ayudaSitio .= ' Para reabrir el proyecto, reactivá el sitio.';
+            }
+        }
         Database::disconnect();
     }
     
@@ -101,37 +144,18 @@
                   </div>
 				  <form class="form theme-form" role="form" method="post" action="modificarProyecto.php?id=<?php echo $id?>">
                     <div class="card-body">
+                      <input type="hidden" name="sitio_inicial" value="<?=$idSeleccionado?>">
                       <div class="row">
                         <div class="col">
-							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Sitio(*)</label>
-							<div class="col-sm-9">
-							<select name="id_sitio" id="id_sitio" class="js-example-basic-single col-sm-12" autofocus required="required">
-							<option value="">Seleccione...</option>
-							<?php
-							$pdo = Database::connect();
-							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-			$sqlZon = "SELECT s.`id`, s.`nombre`, s.`nro_sitio`, s.`nro_subsitio`, e.`empresa` FROM `sitios` s INNER JOIN `empresas` e ON e.`id` = s.`id_empresa` ORDER BY e.`empresa`, s.`nro_sitio`, s.`nro_subsitio`";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
-			while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
-				$selectedSite = (int)$fila['id'] === (int)$data['id_sitio'];
-				?>
-				<option value="<?=htmlspecialchars((string)$fila['id'], ENT_QUOTES, 'UTF-8')?>" <?=$selectedSite ? 'selected' : ''?>><?=htmlspecialchars((string)$fila['empresa'] . ' — ' . $fila['nombre'] . ' (' . $fila['nro_sitio'] . ' / ' . $fila['nro_subsitio'] . ')', ENT_QUOTES, 'UTF-8')?></option>
-				<?php
-			}
-							Database::disconnect();
-							?>
-							</select>
-							</div>
-							</div>
+                            <?php include 'avisoComercial.php';
+                            include 'selectorSitioProyecto.php'; ?>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Nombre de Proyecto(*)</label>
-							<div class="col-sm-9"><input name="nombre" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['nombre']; ?>"></div>
+							<div class="col-sm-9"><input name="nombre" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['nombre'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Descripción(*)</label>
-							<div class="col-sm-9"><input name="descripcion" type="text" maxlength="499" class="form-control" required="required" value="<?php echo $data['descripcion']; ?>"></div>
+							<div class="col-sm-9"><input name="descripcion" type="text" maxlength="499" class="form-control" required="required" value="<?=escaparHtml($data['descripcion'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Cliente(*)</label>
@@ -158,19 +182,19 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Solicitante(*)</label>
-							<div class="col-sm-9"><input name="solicitante" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['solicitante']; ?>"></div>
+							<div class="col-sm-9"><input name="solicitante" type="text" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['solicitante'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Información_de Entrada</label>
-							<div class="col-sm-9"><textarea name="informacion_entrada" class="form-control"><?php echo $data['informacion_entrada']; ?></textarea></div>
+							<div class="col-sm-9"><textarea name="informacion_entrada" class="form-control"><?=escaparHtml($data['informacion_entrada'] ?? '')?></textarea></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Fecha Pedido(*)</label>
-							<div class="col-sm-9"><input name="fecha_pedido" id="fecha_pedido" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" required="required" value="<?php echo $data['fecha_pedido']; ?>"></div>
+							<div class="col-sm-9"><input name="fecha_pedido" id="fecha_pedido" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" required="required" value="<?=escaparHtml($data['fecha_pedido'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Fecha Entrega</label>
-							<div class="col-sm-9"><input name="fecha_entrega" id="fecha_entrega" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?php echo $data['fecha_entrega']; ?>"></div>
+							<div class="col-sm-9"><input name="fecha_entrega" id="fecha_entrega" type="date" onfocus="this.showPicker()" maxlength="99" class="form-control" value="<?=escaparHtml($data['fecha_entrega'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Línea de Negocio(*)</label>
@@ -197,7 +221,7 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Tags de Búsqueda(*)</label>
-							<div class="col-sm-9"><input name="tags" type="text" maxlength="299" class="form-control" required="required" value="<?php echo $data['tags']; ?>"></div>
+							<div class="col-sm-9"><input name="tags" type="text" maxlength="299" class="form-control" required="required" value="<?=escaparHtml($data['tags'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Tipo(*)</label>
@@ -274,7 +298,7 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Observaciones</label>
-							<div class="col-sm-9"><textarea name="observaciones" class="form-control"><?php echo $data['observaciones']; ?></textarea></div>
+							<div class="col-sm-9"><textarea name="observaciones" class="form-control"><?=escaparHtml($data['observaciones'] ?? '')?></textarea></div>
 							</div>	
                         </div>
                       </div>

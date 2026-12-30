@@ -6,6 +6,7 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/gestionComercial.php';
     
     if (!empty($_POST)) {
         
@@ -183,7 +184,7 @@
 										echo " selected ";
 									}	
 								}								
-				echo ">".$fila['empresa'].' | '.$fila['nro_sitio'].'-'.$fila['nro_subsitio'].'-'.$fila['nro'].': '.$fila['nombre']."</option>";
+				echo ">".escaparHtml(empresaEnColumna($fila['empresa'])).' | '.$fila['nro_sitio'].'-'.$fila['nro_subsitio'].'-'.$fila['nro'].': '.escaparHtml($fila['nombre'])."</option>";
 							}
 							Database::disconnect();
 							?>

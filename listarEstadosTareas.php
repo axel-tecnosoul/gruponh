@@ -84,7 +84,6 @@ if (empty($_SESSION['user'])) {
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT e.`id`, s.`nombre`, s.nro_sitio, s.nro_subsitio, p.`nombre`, c1.nombre, ep.`estado`, t.estructura, e.`observaciones`, c2.nombre, date_format(e.`fecha_inicio_prevista`,'%d/%m/%y'), date_format(e.`fecha_fin_prevista`,'%d/%m/%y'), date_format(e.`fecha_inicio_real`,'%d/%m/%y'), date_format(e.`fecha_fin_real`,'%d/%m/%y'), e.`comentarios_inicio`, e.`comentarios_fin`, e.`presentado`, e.`verificado`, e.`aprobado_cliente`, date_format(e.`fecha_inicio_prevista`,'%y%m%d'), date_format(e.`fecha_fin_prevista`,'%y%m%d'), date_format(e.`fecha_inicio_real`,'%y%m%d'), date_format(e.`fecha_fin_real`,'%y%m%d') FROM `estados_tareas` e inner join `proyectos` p on p.id = e.`id_proyecto` inner join sitios s on s.id = p.id_sitio inner join estados_proyecto ep on ep.id = e.`id_estado_proyecto` inner join cuentas c1 on c1.id = e.`id_cuenta_coordinador` inner join cuentas c2 on c2.id = e.`id_cuenta_recurso` inner join tareas t on t.id = e.`id_tarea` WHERE 1 ";
                             

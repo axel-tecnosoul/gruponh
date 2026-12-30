@@ -1946,3 +1946,131 @@ DELIMITER ;
 -- El proceso es irreversible; si se interrumpe, restaurar el backup antes de migrar.
 -- Ejecutar --confirmar en mantenimiento y al terminar limpiar el auxiliar:
 -- DROP PROCEDURE IF EXISTS `limpiar_migracion_erp`;
+
+-- Inventario de claves foráneas declaradas en la base seleccionada.
+-- Incluye relaciones indirectas que pueden intervenir en la limpieza ERP.
+SELECT
+  `TABLE_NAME` AS `tabla_dependiente`,
+  `COLUMN_NAME` AS `columna_dependiente`,
+  `CONSTRAINT_NAME` AS `clave_foranea`,
+  `REFERENCED_TABLE_NAME` AS `tabla_referenciada`,
+  `REFERENCED_COLUMN_NAME` AS `columna_referenciada`
+FROM `INFORMATION_SCHEMA`.`KEY_COLUMN_USAGE`
+WHERE `TABLE_SCHEMA` = DATABASE()
+  AND `REFERENCED_TABLE_SCHEMA` = DATABASE()
+  AND `REFERENCED_TABLE_NAME` IS NOT NULL
+ORDER BY `REFERENCED_TABLE_NAME`, `TABLE_NAME`, `CONSTRAINT_NAME`, `ORDINAL_POSITION`;
+
+-- Control posterior de la migración ERP confirmada en gruponh_old.
+-- Seleccionar gruponh_old antes de ejecutar estas consultas de solo lectura.
+SELECT 'sitios' AS `tabla`, COUNT(*) AS `registros`, MIN(`id`) AS `id_minimo`, MAX(`id`) AS `id_maximo` FROM `sitios`
+UNION ALL
+SELECT 'presupuestos', COUNT(*), MIN(`id`), MAX(`id`) FROM `presupuestos`
+UNION ALL
+SELECT 'proyectos', COUNT(*), MIN(`id`), MAX(`id`) FROM `proyectos`
+UNION ALL
+SELECT 'tareas', COUNT(*), MIN(`id`), MAX(`id`) FROM `tareas`;
+
+SELECT `entidad`, `motivo`, COUNT(*) AS `registros`
+FROM `migracion_erp_omitidos`
+WHERE `ejecucion` = '23eca4a0e4acbd189cbba84d828c0fb2'
+GROUP BY `entidad`, `motivo`
+ORDER BY `entidad`, `motivo`;
+
+SELECT `entidad`, `archivo`, `hoja`, `fila_origen`, `clave_origen`, `motivo`, `detalle`
+FROM `migracion_erp_omitidos`
+WHERE `ejecucion` = '23eca4a0e4acbd189cbba84d828c0fb2'
+ORDER BY `entidad`, `archivo`, `hoja`, `fila_origen`;
+
+-- Cuentas de origen sin equivalencia durante la migración ERP.
+CREATE TABLE IF NOT EXISTS `migracion_erp_cuentas_pendientes` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `ejecucion` VARCHAR(80) NOT NULL,
+  `entidad` VARCHAR(40) NOT NULL,
+  `id_destino` BIGINT UNSIGNED NOT NULL,
+  `id_empresa` INT NOT NULL,
+  `campo_origen` VARCHAR(64) NOT NULL,
+  `id_cuenta_origen` VARCHAR(99) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_cuentas_pendientes_registro` (`ejecucion`, `entidad`, `id_destino`),
+  KEY `idx_cuentas_pendientes_origen` (`id_empresa`, `id_cuenta_origen`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Ajustes manuales de gruponh_old para la carga del 23/12/2026.
+-- Seleccionar gruponh_old. Ejecutar primero los dos controles y revisar las cantidades.
+-- Se esperan 1325 avisos y 13259 altas antes de corregir, y cero al repetir los controles.
+SELECT COUNT(*) AS `avisos_sin_cliente`
+FROM `gruponh_old`.`migracion_erp_cuentas_pendientes` AS m
+INNER JOIN `gruponh_old`.`presupuestos` AS p ON p.id = m.id_destino AND p.id_empresa = m.id_empresa
+WHERE DATABASE() = 'gruponh_old'
+  AND m.ejecucion = '55f1d0d93a80cbd1be18a4485c41beb3'
+  AND m.entidad = 'presupuestos'
+  AND m.campo_origen = 'IdCliente'
+  AND m.id_cuenta_origen = '0'
+  AND p.id_cuenta IS NULL;
+
+SELECT COUNT(*) AS `altas_adelantadas`,
+       MIN(DATE_SUB(fecha_hora_alta, INTERVAL 4 HOUR)) AS `primera_alta_corregida`,
+       MAX(DATE_SUB(fecha_hora_alta, INTERVAL 4 HOUR)) AS `ultima_alta_corregida`
+FROM `gruponh_old`.`presupuestos`
+WHERE DATABASE() = 'gruponh_old'
+  AND id BETWEEN 1 AND 13259
+  AND fecha_hora_alta BETWEEN '2026-12-23 22:21:56' AND '2026-12-23 22:22:08';
+
+-- Con respaldo, ejecutar desde START TRANSACTION hasta COMMIT solo si coinciden los controles.
+START TRANSACTION;
+
+-- Eliminar únicamente los avisos de cotizaciones sin cliente dado de alta.
+DELETE m
+FROM `gruponh_old`.`migracion_erp_cuentas_pendientes` AS m
+INNER JOIN `gruponh_old`.`presupuestos` AS p ON p.id = m.id_destino AND p.id_empresa = m.id_empresa
+WHERE DATABASE() = 'gruponh_old'
+  AND m.ejecucion = '55f1d0d93a80cbd1be18a4485c41beb3'
+  AND m.entidad = 'presupuestos'
+  AND m.campo_origen = 'IdCliente'
+  AND m.id_cuenta_origen = '0'
+  AND p.id_cuenta IS NULL;
+
+-- Corregir solo la hora generada en esta carga. Conservar la fecha original de cotización.
+UPDATE `gruponh_old`.`presupuestos`
+SET fecha_hora_alta = DATE_SUB(fecha_hora_alta, INTERVAL 4 HOUR)
+WHERE DATABASE() = 'gruponh_old'
+  AND id BETWEEN 1 AND 13259
+  AND fecha_hora_alta BETWEEN '2026-12-23 22:21:56' AND '2026-12-23 22:22:08';
+
+COMMIT;
+
+-- Estado de sitios. Aplicar una vez antes de habilitar las pantallas actualizadas.
+-- Los índices únicos de sitios, proyectos y presupuestos ya están instalados en gruponh_old.
+ALTER TABLE `gruponh_old`.`sitios`
+    ADD COLUMN IF NOT EXISTS `activo` TINYINT(1) NOT NULL DEFAULT 1;
+
+-- Vincular los subsitios migrados con el sitio principal de su empresa en gruponh_old.
+-- Aplicar con la versión de eliminarSitio.php que bloquea la baja si hay subsitios.
+-- Con el índice único de empresa, sitio y subsitio, cada hijo tiene a lo sumo un padre.
+-- Ejecutar este control antes y después. No continuar si faltan padres o hay vínculos incorrectos.
+SELECT s.id_empresa,
+       COUNT(*) AS subsitios,
+       SUM(p.id IS NULL) AS sin_padre,
+       SUM(p.id IS NOT NULL AND s.id_sitio_superior IS NULL) AS pendientes,
+       SUM(s.id_sitio_superior IS NOT NULL AND NOT (s.id_sitio_superior <=> p.id)) AS incorrectos,
+       SUM(p.id IS NOT NULL AND s.id_sitio_superior <=> p.id) AS vinculados
+FROM `gruponh_old`.`sitios` AS s
+LEFT JOIN `gruponh_old`.`sitios` AS p
+    ON p.id_empresa = s.id_empresa
+   AND p.nro_sitio = s.nro_sitio
+   AND p.nro_subsitio = 0
+WHERE DATABASE() = 'gruponh_old'
+  AND s.nro_subsitio > 0
+GROUP BY s.id_empresa;
+
+-- Seleccionar gruponh_old y ejecutar solo con respaldo. Se conservan los vínculos existentes.
+UPDATE `gruponh_old`.`sitios` AS s
+INNER JOIN `gruponh_old`.`sitios` AS p
+    ON p.id_empresa = s.id_empresa
+   AND p.nro_sitio = s.nro_sitio
+   AND p.nro_subsitio = 0
+SET s.id_sitio_superior = p.id
+WHERE DATABASE() = 'gruponh_old'
+  AND s.nro_subsitio > 0
+  AND s.id_sitio_superior IS NULL;

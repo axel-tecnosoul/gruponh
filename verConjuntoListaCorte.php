@@ -6,33 +6,37 @@ if (empty($_SESSION['user'])) {
 }
 
 require 'database.php';
-$prod = isset($_REQUEST['prod']) ? (int)$_REQUEST['prod'] : null;
-$prodQuery = $prod ? '?prod=' . $prod : '';
-$prodParam = $prod ? '&prod=' . $prod : '';
-
-$id = null;
-if (!empty($_GET['id'])) {
-  $id = $_REQUEST['id'];
+$prod = filter_input(INPUT_GET, 'prod', FILTER_VALIDATE_INT);
+$prodQuery = '';
+if ($prod) {
+  $prodQuery = '?prod=' . $prod;
 }
 
-if (null==$id) {
+$id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+if (!$id) {
   header("Location: listarListasCorte.php$prodQuery");
+  exit;
 }
 
-if (!empty($_POST)) {
-
-} else {
-  $pdo = Database::connect();
-  $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-  $sql = "SELECT id, id_lista_corte, nombre, cantidad, peso, id_estado_lista_corte_conjuntos FROM listas_corte_conjuntos WHERE id = ? ";
-  $q = $pdo->prepare($sql);
-  $q->execute([$id]);
-  $data = $q->fetch(PDO::FETCH_ASSOC);
-  $id_lista_corte=$data["id_lista_corte"];
-  $pesoConjunto = calcularPesoConjunto($pdo, (int)$id);
-  
+$pdo = Database::connect();
+$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$sql = "SELECT id, id_lista_corte, nombre, cantidad, peso, id_estado_lista_corte_conjuntos FROM listas_corte_conjuntos WHERE id = ?";
+$q = $pdo->prepare($sql);
+$q->execute([$id]);
+$data = $q->fetch(PDO::FETCH_ASSOC);
+if (!$data) {
   Database::disconnect();
-}?>
+  header("Location: listarListasCorte.php$prodQuery");
+  exit;
+}
+$id_lista_corte = (int)$data['id_lista_corte'];
+$pesoConjunto = calcularPesoConjunto($pdo, $id);
+Database::disconnect();
+
+$volver = 'nuevaListaCorteConjuntos.php?modo=update&id_lista_corte=' . $id_lista_corte;
+if ($prod) {
+  $volver .= '&prod=' . $prod;
+} ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -63,7 +67,7 @@ if (!empty($_POST)) {
                     <h5><?=$ubicacion?></h5>
                   </div>
                                                 <form class="form theme-form" role="form" method="post" action="">
-                    <input type="hidden" name="prod" value="<?= $_REQUEST['prod'] ?? '' ?>">
+                    <input type="hidden" name="prod" value="<?=escaparHtml($prod)?>">
                     <div class="card-body">
                       <div class="row">
                         <div class="col">
@@ -105,7 +109,7 @@ if (!empty($_POST)) {
                     </div>
                     <div class="card-footer">
                       <div class="col-sm-9 offset-sm-3">
-                        <a href='nuevaListaCorteConjuntos.php?id_lista_corte_revision=<?=$id_lista_corte?><?= $prodParam ?>' class="btn btn-light">Volver</a>
+                        <a href="<?=escaparHtml($volver)?>" class="btn btn-light">Volver</a>
                       </div>
                     </div>
                   </form>

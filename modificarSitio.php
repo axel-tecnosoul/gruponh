@@ -6,79 +6,92 @@
     }
     
     require 'database.php';
+    require_once __DIR__ . '/gestionComercial.php';
 
-    $id = null;
-    if (!empty($_GET['id'])) {
-        $id = $_REQUEST['id'];
+    if (!tienePermiso(274)) {
+        http_response_code(403);
+        exit('No tenés permiso para modificar sitios.');
     }
-    
-    if (null==$id) {
-        header("Location: listarSitios.php");
+    $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
+    if (!$id || $id < 1) {
+        header('Location: listarSitios.php');
+        exit;
     }
-    
+
+    $pdo = Database::connect();
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $consulta = $pdo->prepare('SELECT s.*, e.empresa, p.id AS pais_valido FROM sitios s
+        JOIN empresas e ON e.id = s.id_empresa LEFT JOIN paises p ON p.id = s.id_pais WHERE s.id = ?');
+    $consulta->execute([$id]);
+    $data = $consulta->fetch(PDO::FETCH_ASSOC);
+    if (!$data) {
+        header('Location: listarSitios.php');
+        exit;
+    }
+    $empresaActual = $data['empresa'];
+    $nombreOriginal = $data['nombre'];
+    $requiereDireccion = trim($data['direccion']) !== '';
     if (!empty($_POST)) {
-        
-        // insert data
-        $pdo = Database::connect();
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-		$empresaActualQuery = $pdo->prepare('SELECT `id_empresa` FROM `sitios` WHERE `id` = ?');
-		$empresaActualQuery->execute([$id]);
-		$idEmpresaActual = (int)$empresaActualQuery->fetchColumn();
-		
-		if (empty($_POST['id_tipo_montaje'])) {
-			$_POST['id_tipo_montaje'] = null;
-		}
-		if (empty($_POST['id_tipo_estructura'])) {
-			$_POST['id_tipo_estructura'] = null;
-		}
-
-		// Validación de duplicados: el "Nombre Sitio" no puede repetirse (excluyendo la propia cuenta/sitio)
-		$nombreSitio = isset($_POST['nombre']) ? trim($_POST['nombre']) : "";
-		if ($nombreSitio === "") {
-			$errorNombre = "Debe ingresar un Nombre de Sitio.";
-		} else {
-		$sqlDup = "SELECT COUNT(*) FROM sitios WHERE nro_subsitio = 0 AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND id <> ?";
-		$qDup = $pdo->prepare($sqlDup);
-		$qDup->execute([$nombreSitio, $id]);
-			if ($qDup->fetchColumn() > 0) {
-				$errorNombre = "Ya existe un sitio con el nombre ingresado.";
-			}
-		}
-
-		if (empty($errorNombre)) {
-
-		$sql = "UPDATE `sitios` set `nombre` = ?, id_cuenta_duenio = ?, `direccion` = ?, `latitud` = ?, `longitud` = ?, `observaciones` = ?, `id_pais` = ?, `id_provincia` = ?, `id_localidad` = ?, `id_tipo_estructura` = ?, `altura` = ?, `ancho_cara` = ?, `peso_estructura` = ?, `id_tipo_montaje` = ?, `paso` = ?, `beta` = ?, `rugosidad` = ? where id = ?";
-        $q = $pdo->prepare($sql);
-        $q->execute([$_POST['nombre'],$_POST['id_cuenta_duenio'],$_POST['direccion'],$_POST['latitud'],$_POST['longitud'],$_POST['observaciones'],$_POST['id_pais'],$_POST['id_provincia'],$_POST['id_localidad'],$_POST['id_tipo_estructura'],$_POST['altura'],$_POST['ancho_cara'],$_POST['peso_estructura'],$_POST['id_tipo_montaje'],$_POST['paso'],$_POST['beta'],$_POST['rugosidad'],$_GET['id']]);
-
-		$sql = "INSERT INTO logs(`fecha_hora`, `id_usuario`, `detalle_accion`,`modulo`,link) VALUES (now(),?,'Modificación de sitio','Sitios','verSitio.php?id=$id')";
-		$q = $pdo->prepare($sql);
-		$q->execute(array($_SESSION['user']['id']));
-        
-        Database::disconnect();
-        
-        header("Location: listarSitios.php");
-
-		} // fin if (empty($errorNombre))
-
-		if (!empty($errorNombre)) {
-			// Vuelve a mostrar el formulario con los datos ingresados
-			$data = $_POST;
-			$data['id_empresa'] = $idEmpresaActual;
-			Database::disconnect();
-		}
-    } else {
-        $pdo = Database::connect();
-        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $sql = "SELECT `id`, `id_sitio_superior`, `nombre`, `direccion`, `latitud`, `longitud`, `observaciones`, `id_pais`, `id_provincia`, `id_localidad`, `id_tipo_estructura`, `altura`, `ancho_cara`, `peso_estructura`, `id_tipo_montaje`, `paso`, `beta`, `rugosidad`, `id_cuenta_duenio`, `nro_subsitio`, `nro_sitio`, `id_empresa` FROM `sitios` WHERE id = ? ";
-        $q = $pdo->prepare($sql);
-        $q->execute([$id]);
-        $data = $q->fetch(PDO::FETCH_ASSOC);
-        
-        Database::disconnect();
+        try {
+            $pdo->beginTransaction();
+            $sitioActual = sitioBloqueado($pdo, $id);
+            if (!in_array($_POST['activo'] ?? null, ['0', '1'], true)) {
+                throw new DomainException('Seleccioná si el sitio está activo.');
+            }
+            $activo = (int)$_POST['activo'];
+            if (trim($sitioActual['direccion']) !== '' && textoFiltroComercial($_POST, 'direccion') === '') {
+                throw new DomainException('Ingresá una dirección.');
+            }
+            validarEstadoSitio($pdo, $sitioActual, $activo);
+            $nombreSitio = textoFiltroComercial($_POST, 'nombre');
+            if ($nombreSitio === '') {
+                throw new DomainException('Ingresá un nombre de sitio.');
+            }
+            if ($nombreSitio !== trim($sitioActual['nombre'])) {
+                $duplicado = $pdo->prepare('SELECT 1 FROM sitios WHERE nro_subsitio = 0 AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND id <> ? LIMIT 1');
+                $duplicado->execute([$nombreSitio, $id]);
+                if ($duplicado->fetchColumn() !== false) {
+                    throw new DomainException('Ya existe un sitio con ese nombre. Revisá también los inactivos.');
+                }
+            }
+            $duenio = textoFiltroComercial($_POST, 'id_cuenta_duenio');
+            if ($duenio === '') {
+                if ($sitioActual['id_cuenta_duenio'] !== null) {
+                    throw new DomainException('Seleccioná el dueño del sitio.');
+                }
+                $duenio = null;
+            }
+            foreach (['id_tipo_montaje', 'id_tipo_estructura', 'altura', 'ancho_cara', 'peso_estructura', 'paso', 'beta', 'rugosidad', 'observaciones'] as $campo) {
+                if (textoFiltroComercial($_POST, $campo) === '') {
+                    $_POST[$campo] = null;
+                }
+            }
+            $sql = "UPDATE `sitios` set activo = ?, `nombre` = ?, id_cuenta_duenio = ?, `direccion` = ?, `latitud` = ?, `longitud` = ?, `observaciones` = ?, `id_pais` = ?, `id_provincia` = ?, `id_localidad` = ?, `id_tipo_estructura` = ?, `altura` = ?, `ancho_cara` = ?, `peso_estructura` = ?, `id_tipo_montaje` = ?, `paso` = ?, `beta` = ?, `rugosidad` = ? where id = ?";
+            $q = $pdo->prepare($sql);
+            $q->execute([$activo, $nombreSitio, $duenio, $_POST['direccion'], $_POST['latitud'], $_POST['longitud'], $_POST['observaciones'], $_POST['id_pais'], $_POST['id_provincia'], $_POST['id_localidad'], $_POST['id_tipo_estructura'], $_POST['altura'], $_POST['ancho_cara'], $_POST['peso_estructura'], $_POST['id_tipo_montaje'], $_POST['paso'], $_POST['beta'], $_POST['rugosidad'], $id]);
+            $detalle = 'Modificación de sitio';
+            if ((int)$sitioActual['activo'] !== $activo) {
+                $detalle = ['Desactivación de sitio', 'Reactivación de sitio'][$activo];
+            }
+            $log = $pdo->prepare("INSERT INTO logs (fecha_hora, id_usuario, detalle_accion, modulo, link) VALUES (NOW(), ?, ?, 'Sitios', ?)");
+            $log->execute([$_SESSION['user']['id'], $detalle, 'verSitio.php?id=' . $id]);
+            $pdo->commit();
+            $_SESSION['aviso_sitio'] = 'Cambios guardados. Estado del sitio — ' . ['Inactivo', 'Activo'][$activo] . '.';
+            header('Location: listarSitios.php?volver=1');
+            exit;
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            $errorNombre = mensajeErrorComercial($error);
+            $datosIngresados = array_intersect_key(array_filter($_POST, 'is_string'), $data);
+            unset($datosIngresados['id'], $datosIngresados['id_empresa'], $datosIngresados['pais_valido']);
+            $data = array_replace($data, $datosIngresados);
+        }
     }
-    
-?>
+    Database::disconnect();
+    $nombreSitioPreset = $data['nombre'];
+    $activoActual = (int)$data['activo']; ?>
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -109,55 +122,84 @@
                   </div>
 				  <form class="form theme-form" role="form" method="post" action="modificarSitio.php?id=<?php echo $id?>">
                     <div class="card-body">
-					<?php if (!empty($errorNombre)) { ?>
-                      <div class="alert alert-danger" role="alert"><?php echo $errorNombre; ?></div>
-					<?php } ?>
-                      <div class="row">
+                    <?php if (!empty($errorNombre)) { ?>
+                        <div class="alert alert-danger" role="alert"><?=escaparHtml($errorNombre)?></div><?php
+                    } ?>
+                    <div class="row">
                         <div class="col">
-			<div class="form-group row">
-			<label class="col-sm-3 col-form-label">Empresa(*)</label>
-			<div class="col-sm-9">
-			<?php
-			$idEmpresaActual = (int)($data['id_empresa'] ?? 0);
-			$pdo = Database::connect();
-			$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-			$companyQuery = $pdo->prepare('SELECT `empresa` FROM `empresas` WHERE `id` = ?');
-			$companyQuery->execute([$idEmpresaActual]);
-			$empresaActual = (string)($companyQuery->fetchColumn() ?: '');
-			Database::disconnect();
-			?>
-			<p class="form-control-plaintext mb-0"><?=htmlspecialchars($empresaActual, ENT_QUOTES, 'UTF-8')?> <span class="text-muted">(no modificable)</span></p>
-			</div>
-			</div>
-							<?php
-							// Valor inicial del campo Nombre Sitio: datos del sitio o re-render con error
-							$nombreSitioPreset = isset($data['nombre']) ? $data['nombre'] : "";
-							?>
+                            <div class="form-group row">
+                              <span class="col-sm-3 col-form-label">Empresa</span>
+                              <div class="col-sm-9">
+                                <p class="form-control-plaintext mb-0"><?=escaparHtml($empresaActual)?></p>
+                              </div>
+                            </div>
+                            <div class="form-group row">
+                              <span class="col-sm-3 col-form-label">Activo</span>
+                              <div class="col-sm-9">
+                                <div class="form-check form-check-inline">
+                                  <input class="form-check-input" type="radio" name="activo" id="activo_si" value="1" required<?php
+                                    if ($activoActual === 1) { ?>
+                                      checked<?php
+                                    } ?>>
+                                  <label class="form-check-label" for="activo_si">Sí</label>
+                                </div>
+                                <div class="form-check form-check-inline">
+                                  <input class="form-check-input" type="radio" name="activo" id="activo_no" value="0" required<?php
+                                    if ($activoActual === 0) { ?>
+                                      checked<?php
+                                    } ?>>
+                                  <label class="form-check-label" for="activo_no">No</label>
+                                </div>
+                                <small class="form-text text-muted">Desactivar conserva el historial y permite cerrar trámites. Bloquea nuevos proyectos y subsitios.</small>
+                                <small class="form-text text-muted">Requiere subsitios inactivos y proyectos terminados o anulados. Para reactivar un subsitio, su sitio principal debe estar activo.</small>
+                              </div>
+                            </div>
+                            <!-- <fieldset class="form-group row">
+                                <legend class="col-form-label col-sm-3">Activo</legend>
+                                <div class="col-sm-9">
+                                    <div class="form-check form-check-inline">
+                                        <input class="form-check-input" type="radio" name="activo" id="activo_si" value="1" required<?php
+                                        if ($activoActual === 1) { ?> checked<?php
+                                        } ?>>
+                                        <label class="form-check-label" for="activo_si">Sí</label>
+                                    </div>
+                                    <div class="form-check form-check-inline">
+                                        <input class="form-check-input" type="radio" name="activo" id="activo_no" value="0" required<?php
+                                        if ($activoActual === 0) { ?> checked<?php
+                                        } ?>>
+                                        <label class="form-check-label" for="activo_no">No</label>
+                                    </div>
+                                    <small class="form-text text-muted">Desactivar conserva el historial y permite cerrar trámites. Bloquea nuevos proyectos y subsitios.</small>
+                                    <small class="form-text text-muted">Requiere subsitios inactivos y proyectos terminados o anulados. Para reactivar un subsitio, su sitio principal debe estar activo.</small>
+                                </div>
+                            </fieldset> -->
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Nombre Sitio(*)</label>
 							<div class="col-sm-9">
 							<select name="nombre" id="nombre" class="form-control texto-libre">
 							<option value=""></option>
 							</select>
-							<div class="invalid-feedback" id="nombreFeedback" style="display:none;">Ya existe un sitio con el nombre ingresado.</div>
+							<div class="invalid-feedback" id="nombreFeedback" style="display:none;">Ese nombre ya existe. Revisá también los sitios inactivos.</div>
 							<style>
 								.select2-results__option--disabled { color: #adb5bd !important; cursor: not-allowed; }
 							</style>
 							</div>
 							</div>
 							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Dueño(*)</label>
+							<label class="col-sm-3 col-form-label" for="id_cuenta_duenio">Dueño</label>
 							<div class="col-sm-9">
-							<select name="id_cuenta_duenio" id="id_cuenta_duenio" class="js-example-basic-single col-sm-12" required="required">
-							<option value="">Seleccione...</option>
+                            <select name="id_cuenta_duenio" id="id_cuenta_duenio" class="js-example-basic-single col-sm-12"<?php
+                            if ($data['id_cuenta_duenio'] !== null) { ?> required<?php
+                            } ?>>
+                                <option value="">Sin cuenta asignada</option>
 							<?php
 							$pdo = Database::connect();
 							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 							// El dueño del sitio puede ser distinto del solicitante del proyecto.
 							// Revisar si corresponde exigir que el dueño sea de tipo Cliente.
-							$sqlZon = "SELECT `id`, `nombre` FROM `cuentas` WHERE (id in (select id_cuenta from cuentas_x_tipos_cuenta where id_tipo_cuenta = 1)) and activo = 1 and anulado = 0";
-							$q = $pdo->prepare($sqlZon);
-							$q->execute();
+                            $sqlZon = "SELECT id, nombre FROM cuentas WHERE (id IN (SELECT id_cuenta FROM cuentas_x_tipos_cuenta WHERE id_tipo_cuenta = 1) AND activo = 1 AND anulado = 0) OR id = ?";
+                            $q = $pdo->prepare($sqlZon);
+                            $q->execute([$data['id_cuenta_duenio']]);
 							while ($fila = $q->fetch(PDO::FETCH_ASSOC)) {
 								echo "<option value='".$fila['id']."'";
 								if ($fila['id'] == $data['id_cuenta_duenio']) {
@@ -171,27 +213,31 @@
 							</div>
 							</div>
 							<div class="form-group row">
-							<label class="col-sm-3 col-form-label">Dirección(*)</label>
-							<div class="col-sm-9"><input name="direccion" type="text" maxlength="99" class="form-control" required="required" value="<?php echo $data['direccion']; ?>"></div>
+							<label class="col-sm-3 col-form-label" for="direccion">Dirección</label>
+							<div class="col-sm-9"><input name="direccion" id="direccion" type="text" maxlength="99" class="form-control"<?php
+                            if ($requiereDireccion) { ?> required<?php
+                            } ?> value="<?=escaparHtml($data['direccion'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Latitud</label>
-							<div class="col-sm-9"><input name="latitud" type="text" maxlength="99" class="form-control" value="<?php echo $data['latitud']; ?>"></div>
+							<div class="col-sm-9"><input name="latitud" type="text" maxlength="99" class="form-control" value="<?=escaparHtml($data['latitud'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Longitud</label>
-							<div class="col-sm-9"><input name="longitud" type="text" maxlength="99" class="form-control" value="<?php echo $data['longitud']; ?>"></div>
+							<div class="col-sm-9"><input name="longitud" type="text" maxlength="99" class="form-control" value="<?=escaparHtml($data['longitud'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Observaciones</label>
-							<div class="col-sm-9"><textarea name="observaciones" class="form-control"><?php echo $data['observaciones']; ?></textarea></div>
+							<div class="col-sm-9"><textarea name="observaciones" class="form-control"><?=escaparHtml($data['observaciones'] ?? '')?></textarea></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">País(*)</label>
 							<div class="col-sm-9">
 							<select name="id_pais" id="id_pais" class="js-example-basic-single col-sm-12" required="required">
-							<option value="">Seleccione...</option>
-							<?php
+                            <option value="">Seleccione...</option><?php
+                            if ($data['pais_valido'] === null && !empty($data['id_pais'])) { ?>
+                                <option value="<?=(int)$data['id_pais']?>" selected>País pendiente (<?=(int)$data['id_pais']?>)</option><?php
+                            }
 							$pdo = Database::connect();
 							$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 							$sqlZon = "SELECT `id`, `nombre` FROM `paises` WHERE 1";
@@ -280,15 +326,15 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Altura</label>
-							<div class="col-sm-9"><input name="altura" type="number" step="0.01" class="form-control"  value="<?php echo $data['altura']; ?>"></div>
+							<div class="col-sm-9"><input name="altura" type="number" step="any" class="form-control"  value="<?=escaparHtml($data['altura'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Ancho Cara</label>
-							<div class="col-sm-9"><input name="ancho_cara" type="number" step="0.01" class="form-control"  value="<?php echo $data['ancho_cara']; ?>"></div>
+							<div class="col-sm-9"><input name="ancho_cara" type="number" step="any" class="form-control"  value="<?=escaparHtml($data['ancho_cara'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Peso Estructura</label>
-							<div class="col-sm-9"><input name="peso_estructura" type="number" step="0.01" class="form-control"  value="<?php echo $data['peso_estructura']; ?>"></div>
+							<div class="col-sm-9"><input name="peso_estructura" type="number" step="any" class="form-control"  value="<?=escaparHtml($data['peso_estructura'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Tipo Montante</label>
@@ -315,15 +361,15 @@
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Paso</label>
-							<div class="col-sm-9"><input name="paso" type="number" step="0.01" class="form-control"  value="<?php echo $data['paso']; ?>"></div>
+							<div class="col-sm-9"><input name="paso" type="number" step="any" class="form-control"  value="<?=escaparHtml($data['paso'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Beta</label>
-							<div class="col-sm-9"><input name="beta" type="number" step="0.01" class="form-control"  value="<?php echo $data['beta']; ?>"></div>
+							<div class="col-sm-9"><input name="beta" type="number" step="any" class="form-control"  value="<?=escaparHtml($data['beta'] ?? '')?>"></div>
 							</div>
 							<div class="form-group row">
 							<label class="col-sm-3 col-form-label">Rugosidad</label>
-							<div class="col-sm-9"><input name="rugosidad" type="text" maxlength="99" class="form-control"  value="<?php echo $data['rugosidad']; ?>"></div>
+							<div class="col-sm-9"><input name="rugosidad" type="text" maxlength="99" class="form-control"  value="<?=escaparHtml($data['rugosidad'] ?? '')?>"></div>
 							</div>		
                         </div>
                       </div>
@@ -331,7 +377,7 @@
                     <div class="card-footer">
                       <div class="col-sm-9 offset-sm-3">
                         <button class="btn btn-primary" type="submit">Modificar</button>
-						<a onclick="document.location.href='listarSitios.php'" class="btn btn-light">Volver</a>
+						<a href="listarSitios.php?volver=1" class="btn btn-light">Volver</a>
                       </div>
                     </div>
                   </form>
@@ -386,9 +432,9 @@
 	// ---- Select2 del campo "Nombre Sitio": texto libre + listado deshabilitado de existentes ----
 	var LONGITUD_MAX = 99;
 	var textoBusquedaNombre = "";
-	// En modificarSitio solo se editan sitios principales; excluye esta fila de la validación
+	// Se permite conservar el nombre histórico al cambiar de estado.
 	var EXCLUDE_ID = <?php echo (int)$id; ?>;
-	var NOMBRE_ACTUAL = <?php echo json_encode(isset($nombreSitioPreset) ? $nombreSitioPreset : "", JSON_UNESCAPED_UNICODE); ?>;
+	var NOMBRE_ACTUAL = <?=json_encode($nombreSitioPreset ?? '', JSON_HEX_TAG | JSON_HEX_AMP)?>;
 	var FORM_SUBMITEADO = false;
 
 	function fijarNombre(texto) {
@@ -411,7 +457,14 @@
 		}
 		valor = $.trim(String(valor));
 		var $feedback = $("#nombreFeedback");
-		if (valor === "") {
+        if (valor === <?=json_encode(trim($nombreOriginal), JSON_HEX_TAG | JSON_HEX_AMP)?>) {
+            $feedback.hide();
+            if (callback) {
+                callback(true);
+            }
+            return;
+        }
+        if (valor === "") {
 			$("#nombre").closest(".select2-container").find(".select2-selection").css("border-color", "");
 			$feedback.hide();
 			if (callback) callback(true);

@@ -456,7 +456,7 @@ require 'database.php';?>
             $(rowNode).removeClass("selected");
           });
           selectRow(t);
-          $("#link_ver_tarea").attr("href","verTarea.php?id="+id_tarea);
+          $("#link_ver_tarea").attr("href","verTarea.php?id=" + id_tarea + "&origen=dashboard");
           $("#link_modificar_tarea").attr("href","modificarTarea.php?id="+id_tarea);
           if (tt == 'Computos') {
 			if (tiene_computo == 'No') {

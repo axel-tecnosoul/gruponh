@@ -54,7 +54,6 @@ require("config.php"); ?>
                         </thead>
                         <tbody>
                           <?php
-                            include 'database.php';
                             $pdo = Database::connect();
                             $sql = " SELECT u.`id`, u.`usuario`, p.`perfil`,u.email, u.`activo` FROM `usuarios` u left join perfiles p on p.id = u.id_perfil WHERE u.anulado = 0";
                             
